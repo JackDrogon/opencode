@@ -31,6 +31,7 @@ struct SpecSigHost<'a> {
     working_sealed_footer: &'a dyn Fn(&str) -> bool,
     now_minute_ms: &'a dyn Fn() -> i64,
     model_name: &'a dyn Fn(&ModelRef) -> String,
+    reply_model_name: &'a dyn Fn(&ModelRef) -> Option<String>,
     model_speed_switch: &'a dyn Fn(&ModelRef, &ModelRef) -> Option<Option<String>>,
     code_blocks_version: &'a dyn Fn() -> u64,
 }
@@ -640,15 +641,13 @@ fn spec_sig_inner(
                 .hash(&mut h);
             if let Some(ri) = reply.map(|i| i as usize) {
                 (host.now_minute_ms)().hash(&mut h);
-                let (started, model) = inner::footer_reply_model(t, ri, ctx.narrow);
-                started.hash(&mut h);
-                if !ctx.narrow {
-                    if let Some(m) = model {
-                        (true, (host.model_name)(m), &m.variant).hash(&mut h);
-                    } else {
-                        false.hash(&mut h);
-                    }
-                }
+                inner::footer_started(t, ri).hash(&mut h);
+                super::super::parts::reply_identity(
+                    &t.messages[ri],
+                    ctx.narrow,
+                    host.reply_model_name,
+                )
+                .hash(&mut h);
             }
         }
         RowContent::TurnDivider(run) => {
@@ -711,6 +710,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             },
             now_minute_ms: &|| s.now_minute_ms(),
             model_name: &|m| s.model_name(m),
+            reply_model_name: &|m| s.reply_model_name(m),
             model_speed_switch: &|m, pr| s.model_speed_switch(m, pr),
             code_blocks_version: &|| s.code_blocks_version(),
         },

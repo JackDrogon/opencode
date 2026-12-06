@@ -532,6 +532,10 @@ impl session_view::TimelineHost for App {
         let _paused = rune::tracked::Paused::new();
         self.composer_ext.pickers.model_name(model)
     }
+    fn reply_model_name(&self, model: &opencode_kit::model::ModelRef) -> Option<String> {
+        let models = &self.composer_ext.pickers.catalog_untracked().models;
+        models.find_ref(&model.provider, &model.id).map(|entry| entry.name.to_string())
+    }
     fn model_speed_switch(
         &self,
         model: &opencode_kit::model::ModelRef,

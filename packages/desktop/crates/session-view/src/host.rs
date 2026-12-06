@@ -364,6 +364,11 @@ pub trait TimelineHost: Sized + 'static {
             model.id.clone()
         }
     }
+    /// Catalog name of the model that ran a reply, even if it can no longer be selected.
+    /// The timeline falls back to the recorded model reference when it is absent.
+    fn reply_model_name(&self, _model: &ModelRef) -> Option<String> {
+        None
+    }
     /// If switching from `previous` to `model` is a speed change on the same base model, returns
     /// `Some(Some(speed_id))` for a named speed or `Some(None)` for standard speed (`opencode#69456`).
     fn model_speed_switch(&self, _model: &ModelRef, _previous: &ModelRef) -> Option<Option<String>> {

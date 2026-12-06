@@ -31,7 +31,7 @@ use opentui::widget::{ScrollCause, ScrollEdge};
 
 use super::super::find::{self, FindPart, FindPartId, FindPartKey};
 use super::super::find_view::{FindHandle, FindSnapshot};
-use super::super::tools;
+use super::super::{model_label, tools};
 use super::{assistant, background, compaction, errors, footer, reasoning, revert, shell, skill, user};
 use crate::prelude::*;
 use crate::routes::session::{grouping, quiet};
@@ -3049,10 +3049,7 @@ impl Context<'_> {
     }
 
     pub fn model_name(&self, model: &ModelRef) -> String {
-        self.models
-            .iter()
-            .find(|item| item.provider_id == model.provider_id && item.id == model.id)
-            .map_or_else(|| format!("{}/{}", model.provider_id.as_str(), model.id), |item| item.name.clone())
+        model_label::display_name(self.models, model.provider_id.as_str(), &model.id, model.variant.as_deref())
     }
 }
 

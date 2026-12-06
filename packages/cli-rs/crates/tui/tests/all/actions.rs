@@ -587,9 +587,27 @@ fn take_export_in(directory: &std::path::Path, extension: &str, session: &str) -
 }
 
 #[test]
+fn reply_variant_labels_match_in_footers_and_markdown_export() {
+    let mut messages = turns();
+    messages[1]["model"]["variant"] = json!("high");
+    messages[3]["agent"] = json!("plan");
+    messages[3]["model"] = json!({ "providerID": "custom", "id": "gone", "variant": "default" });
+    let kit = Kit::new(session("ses_export_variants", json!({})), messages, vec![]);
+    let screen = kit.wait_for_all(&["Build · Model M (high)", "Plan · custom/gone"]);
+    assert!(!screen.contains("custom/gone (default)"), "{screen}");
+    kit.leader("x");
+    kit.wait_for("Export session");
+    kit.app.press("return");
+    kit.wait_for("Session exported");
+    let markdown = take_export(".md", "ses_export_variants").expect("the Markdown export");
+    assert!(markdown.contains("## Assistant (Build · Model M (high))\n\n_Thinking:_"), "{markdown}");
+    assert!(markdown.contains("## Assistant (Plan · custom/gone)\n\nFixed it."), "{markdown}");
+}
+
+#[test]
 fn export_saves_markdown_or_sanitized_json_and_shows_the_path() {
     let kit = Kit::new(session("ses_export_md", json!({})), turns(), vec![]);
-    kit.wait_for("Fixed it.");
+    kit.wait_for_all(&["Fixed it.", "Build · Model M ·"]);
     kit.leader("x");
     kit.wait_for("Export session");
     kit.app.press("return");
@@ -613,7 +631,7 @@ fn export_saves_markdown_or_sanitized_json_and_shows_the_path() {
         "",
         "---",
         "",
-        "## Assistant",
+        "## Assistant (Build · Model M)",
         "",
         "_Thinking:_",
         "",
@@ -641,7 +659,7 @@ fn export_saves_markdown_or_sanitized_json_and_shows_the_path() {
         "",
         "---",
         "",
-        "## Assistant",
+        "## Assistant (Build · Model M)",
         "",
         "Fixed it.",
         "",

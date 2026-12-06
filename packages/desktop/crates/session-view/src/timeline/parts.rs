@@ -6,6 +6,7 @@ mod ui;
 pub use markdown::markdown_view;
 pub(crate) use markdown::markdown_view_find_in;
 pub(super) use markdown::markdown_view_top;
+pub(super) use ui::{ReplyIdentity, reply_identity};
 
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -710,26 +711,30 @@ pub(super) fn cache_bytes() -> usize {
 /// sent-time tooltip strings into a temporary `Vec` on every settled footer's memo hit.
 pub(super) fn reply_meta_stamp<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> u64 {
     let facts = ui::turn_footer_facts(t, message);
-    let model_name = facts.model.map(|m| s.model_name(m));
+    let identity = reply_identity(&t.messages[message], crate::style::narrow(), &|m| {
+        s.reply_model_name(m)
+    });
     let now_min = facts
         .duration
         .filter(|&(done, _)| done > 0)
         .map(|_| s.now_minute_ms());
-    ui::hash_reply_meta(&facts, model_name, now_min)
+    ui::hash_reply_meta(&facts, identity, now_min)
 }
 
 pub(super) fn reply_meta<S: TimelineHost>(
     s: &S,
     t: &Transcript,
     message: usize,
-) -> Vec<(String, bool, Option<String>)> {
+) -> Vec<(String, Option<String>)> {
     let facts = ui::turn_footer_facts(t, message);
-    let model_name = facts.model.map(|m| s.model_name(m));
+    let identity = reply_identity(&t.messages[message], crate::style::narrow(), &|m| {
+        s.reply_model_name(m)
+    });
     let now_min = facts
         .duration
         .filter(|&(done, _)| done > 0)
         .map(|_| s.now_minute_ms());
-    ui::build_reply_meta(&facts, model_name, now_min)
+    ui::build_reply_meta(&facts, identity, now_min)
 }
 
 /// The Sources experiment's chip for the turn ending at `index`, when the experiment is on.

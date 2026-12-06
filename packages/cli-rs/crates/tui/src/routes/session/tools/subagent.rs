@@ -4,6 +4,7 @@ use opencode_api::generated::ModelInfo;
 use opencode_store::SessionStatus;
 use opencode_tui_ui::tool_info::{SubagentInput, titlecase};
 
+use super::super::model_label::with_variant;
 use super::dispatch::{Inline, InlineTool, Props, Status};
 use crate::prelude::*;
 use crate::routes::session::messages::list::Context;
@@ -91,10 +92,7 @@ pub fn model_label<'m>(value: Option<&str>, find: impl FnOnce(&str, &str) -> Opt
     };
     let (provider, model) = reference.split_once('/').unwrap_or(("", reference));
     let name = find(provider, model).map_or(reference, |item| item.name.as_str());
-    Some(match variant.filter(|variant| !variant.is_empty()) {
-        Some(variant) => format!("{name} ({variant})"),
-        None => name.to_owned(),
-    })
+    Some(with_variant(name, variant))
 }
 
 #[cfg(test)]

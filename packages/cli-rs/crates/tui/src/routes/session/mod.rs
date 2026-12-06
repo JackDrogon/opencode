@@ -7,6 +7,7 @@ pub mod form;
 pub mod grouping;
 pub mod history;
 pub mod messages;
+pub(crate) mod model_label;
 pub mod navigation;
 pub mod permission;
 pub mod queued;

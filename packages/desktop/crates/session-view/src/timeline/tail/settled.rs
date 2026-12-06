@@ -35,7 +35,7 @@ pub(super) fn footer<S: TimelineHost>(
         let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
         if shown || leaving {
             let meta = reply_meta(s, t, i);
-            if !meta.is_empty() { content = content.child(meta_row(p, meta)); }
+            if !meta.is_empty() { content = content.child(crate::style::hover_reveal(meta_row(p, meta))); }
         }
         items = items.children(chip).child(if keep_copy { content } else { crate::style::hover_reveal(content) });
     }
@@ -111,11 +111,11 @@ pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &s
     }
 }
 
-/// The footer's "Model · 1s", faint, with optional sent-time tooltip on duration (`opencode#67995`).
-pub(super) fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> El {
+/// Reply metadata, faint, with an optional sent-time tooltip on duration (`opencode#67995`).
+pub(super) fn meta_row(p: &Pal, items: impl IntoIterator<Item = (String, Option<String>)>) -> El {
     let mut r = row().key("meta").h(COPY).gap(4.0).center_y().a11y_hidden();
-    for (k, (label, variant, tooltip)) in items.into_iter().enumerate() {
-        if k > 0 && !variant {
+    for (k, (label, tooltip)) in items.into_iter().enumerate() {
+        if k > 0 {
             r = r.child(with_u64_key("sep", k as u64, |key| text("\u{00b7}").key(key)).font(META).color(p.faint));
         }
         let item = with_u64_key("item", k as u64, |key| text(label).key(key)).font(META).color(p.faint);
@@ -125,7 +125,7 @@ pub(super) fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> E
         };
         r = r.child(item);
     }
-    crate::style::hover_reveal(r)
+    r
 }
 
 /// Match packages/session-ui/src/timeline-next/row.tsx: only copy landed reply text.

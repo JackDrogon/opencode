@@ -224,6 +224,41 @@ impl Server {
             } else {
                 v
             };
+            let messages = self.read_export_messages_boxed(session, false).await?;
+            Ok((info, messages))
+        })
+    }
+
+    /// What Desktop's Export saves: `{ info, messages }`, with the file name it gives it.
+    pub async fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
+        self.export_session_boxed(session).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn export_session_boxed<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<(String, String), WireError>> {
+        Box::pin(async move {
+            let (info, messages) = self.export_payload_boxed(session).await?;
+            let name = export_filename(&info, session);
+            let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages })
+                .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
+            Ok((name, json))
+        })
+    }
+
+    /// Reads every message oldest first without requesting inline assets for a text transcript.
+    pub async fn transcript_messages(&self, session: &str) -> Result<Vec<Value>, WireError> {
+        self.read_export_messages_boxed(session, true).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn read_export_messages_boxed<'a>(
+        &'a self,
+        session: &'a str,
+        media_refs: bool,
+    ) -> BoxFuture<'a, Result<Vec<Value>, WireError>> {
+        Box::pin(async move {
             let mut messages = Vec::new();
             let mut cursor: Option<String> = None;
             let mut cursor_retried = false;
@@ -235,7 +270,7 @@ impl Server {
                         Some(c) => format!("/api/session/{session}/message?limit={page_limit}&cursor={}", encode_component(c)),
                         None => format!("/api/session/{session}/message?limit={page_limit}&order=asc"),
                     };
-                    match self.read_inline_page(&path, page_limit == 1).await {
+                    match self.read_export_page(&path, page_limit == 1, media_refs).await {
                         Ok(v) => break (path, v),
                         Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
                             cursor = None;
@@ -262,24 +297,7 @@ impl Server {
                     break;
                 }
             }
-            Ok((info, messages))
-        })
-    }
-
-    /// What Desktop's Export saves: `{ info, messages }`, with the file name it gives it.
-    pub async fn export_session(&self, session: &str) -> Result<(String, String), WireError> {
-        self.export_session_boxed(session).await
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn export_session_boxed<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Result<(String, String), WireError>> {
-        Box::pin(async move {
-            let (info, messages) = self.export_payload_boxed(session).await?;
-            let name = export_filename(&info, session);
-            let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages })
-                .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
-            Ok((name, json))
+            Ok(messages)
         })
     }
 

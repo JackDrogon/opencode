@@ -227,6 +227,22 @@ pub fn capitalize(s: &str) -> String {
 /// Whether a model effort/variant ID represents the default (unset) effort.
 pub fn is_default_effort(s: &str) -> bool { s.is_empty() || s == "default" }
 
+/// The recorded variant belongs to the reply, not to the current composer selection.
+pub fn reply_model_label(name: Option<&str>, provider: &str, id: &str, variant: &str) -> String {
+    let mut label = match (name, provider, id) {
+        (Some(name), _, _) => name.to_owned(),
+        (None, "", _) => id.to_owned(),
+        (None, _, "") => provider.to_owned(),
+        (None, _, _) => format!("{provider}/{id}"),
+    };
+    if !is_default_effort(variant) {
+        label.push_str(" (");
+        label.push_str(variant);
+        label.push(')');
+    }
+    label
+}
+
 /// Display label for a model effort/variant ID (`"xhigh"` -> `"XHigh"`, `"high-reasoning"` -> `"High Reasoning"`).
 pub fn effort_label(s: &str) -> String {
     if s.eq_ignore_ascii_case("xhigh") {

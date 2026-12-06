@@ -419,26 +419,47 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
     })
 }
 
-pub(super) struct TurnFooterFacts<'a> {
-    pub(super) narrow: bool,
-    pub(super) model: Option<&'a model::ModelRef>,
+#[derive(Hash)]
+pub(in crate::timeline) struct ReplyIdentity {
+    agent: Option<String>,
+    model: Option<String>,
+}
+
+impl ReplyIdentity {
+    pub(in crate::timeline) fn items(self) -> impl Iterator<Item = (String, Option<String>)> {
+        [self.agent, self.model]
+            .into_iter()
+            .flatten()
+            .map(|label| (label, None))
+    }
+}
+
+pub(in crate::timeline) fn reply_identity(
+    message: &Message,
+    narrow: bool,
+    model_name: &dyn Fn(&model::ModelRef) -> Option<String>,
+) -> Option<ReplyIdentity> {
+    let Message::Assistant(step) = message else {
+        return None;
+    };
+    let agent = step.agent.as_deref().map(str::trim).filter(|id| !id.is_empty()).map(model::capitalize);
+    // On narrow timelines, prefer the agent when both labels won't fit.
+    let model = step
+        .model
+        .as_deref()
+        .filter(|m| !m.id.is_empty() || !m.provider.is_empty())
+        .filter(|_| !narrow || agent.is_none())
+        .map(|m| model::reply_model_label(model_name(m).as_deref(), &m.provider, &m.id, &m.variant));
+    (agent.is_some() || model.is_some()).then_some(ReplyIdentity { agent, model })
+}
+
+pub(super) struct TurnFooterFacts {
     pub(super) duration: Option<(i64, i64)>,
     pub(super) tps: Option<f64>,
 }
 
 #[inline(never)]
-pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFacts<'_> {
-    let narrow = crate::style::narrow();
-    // A narrow window leaves out the model (`message-content.tsx:1172`).
-    let model = (!narrow)
-        .then(|| {
-            t.messages[..=message].iter().rev().find_map(|m| match m {
-                Message::Assistant(a) => a.model.as_deref(),
-                _ => None,
-            })
-        })
-        .flatten()
-        .filter(|m| !m.id.is_empty() || !m.provider.is_empty());
+pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFacts {
     let prompt = t.prev_turn_boundary_before(message);
     let started = prompt.and_then(|i| match &t.messages[i] {
         Message::User { id, .. } => model::user_created(id),
@@ -465,36 +486,17 @@ pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFac
         .rposition(|m| matches!(m, Message::Assistant(_)))
         .map_or(message, |n| message + n);
     let tps = t.tokens_per_second(last);
-    TurnFooterFacts {
-        narrow,
-        model,
-        duration,
-        tps,
-    }
-}
-
-fn capitalize_variant(variant: &str) -> Option<String> {
-    (!variant.is_empty() && variant != "default").then(|| {
-        let mut v = variant.chars();
-        v.next()
-            .map(|c| c.to_uppercase().chain(v).collect())
-            .unwrap_or_default()
-    })
+    TurnFooterFacts { duration, tps }
 }
 
 #[inline(never)]
 pub(super) fn hash_reply_meta(
-    facts: &TurnFooterFacts<'_>,
-    model_name: Option<String>,
+    facts: &TurnFooterFacts,
+    identity: Option<ReplyIdentity>,
     now_min: Option<i64>,
 ) -> u64 {
     let mut h = DefaultHasher::new();
-    facts.narrow.hash(&mut h);
-    if let Some(m) = facts.model {
-        (true, model_name.unwrap_or_default(), &m.variant).hash(&mut h);
-    } else {
-        false.hash(&mut h);
-    }
+    identity.hash(&mut h);
     if let Some((done, total)) = facts.duration {
         (
             true,
@@ -511,17 +513,14 @@ pub(super) fn hash_reply_meta(
 
 #[inline(never)]
 pub(super) fn build_reply_meta(
-    facts: &TurnFooterFacts<'_>,
-    model_name: Option<String>,
+    facts: &TurnFooterFacts,
+    identity: Option<ReplyIdentity>,
     now_min: Option<i64>,
-) -> Vec<(String, bool, Option<String>)> {
-    let mut items = Vec::new();
-    if let Some(m) = facts.model {
-        items.push((model_name.unwrap_or_default(), false, None));
-        if let Some(variant) = capitalize_variant(&m.variant) {
-            items.push((variant, true, None));
-        }
-    }
+) -> Vec<(String, Option<String>)> {
+    let mut items: Vec<_> = identity
+        .into_iter()
+        .flat_map(ReplyIdentity::items)
+        .collect();
     if let Some((done, total)) = facts.duration {
         let tip = (done > 0).then(|| sent_time_tooltip(done, now_min.unwrap_or(0)));
         let label = if total < 60 {
@@ -536,7 +535,7 @@ pub(super) fn build_reply_meta(
                 seconds = opencode_i18n::integer(total % 60)
             )
         };
-        items.push((label, false, tip));
+        items.push((label, tip));
     }
     // The turn's tokens per second through its last step (`session-timeline-row.tsx:550-564`), to
     // one decimal ("42.0 tok/s", `message-content.tsx:1204-1213`; the TUI's `toFixed(1)`,
@@ -547,7 +546,6 @@ pub(super) fn build_reply_meta(
                 "ui.message.tokensPerSecond",
                 value = opencode_i18n::fraction_digits(tps, 1, 1)
             ),
-            false,
             None,
         ));
     }

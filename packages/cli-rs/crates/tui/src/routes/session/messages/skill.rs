@@ -3,6 +3,7 @@
 use opencode_api::generated::{ModelInfo, ModelRef};
 use unicode_width::UnicodeWidthStr;
 
+use super::super::model_label;
 use super::list::Context;
 use opencode_tui_ui::locale::{titlecase, truncate_width};
 
@@ -208,14 +209,10 @@ fn switch_label(model: &ModelRef, models: &[ModelInfo], previous: Option<&ModelR
     {
         return format!("Switched variant to {}", model.variant.as_deref().unwrap_or("default"));
     }
-    let Some(display) = models.iter().find(|item| item.provider_id == model.provider_id && item.id == model.id) else {
+    let Some(display) = model_label::find(models, model.provider_id.as_str(), &model.id) else {
         let mut parts = vec![model.provider_id.as_str(), model.id.as_str()];
         parts.extend(model.variant.as_deref());
         return format!("Switched model to {}", parts.join("/"));
     };
-    let variant = match model.variant.as_deref() {
-        Some(variant) if variant != "default" => format!(" ({variant})"),
-        _ => String::new(),
-    };
-    format!("Switched model to {}{variant}", display.name)
+    format!("Switched model to {}", model_label::with_variant(&display.name, model.variant.as_deref()))
 }

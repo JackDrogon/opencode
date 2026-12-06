@@ -642,7 +642,7 @@ fn a_subagent_row_opens_its_child_session() {
             "c2",
             "task",
             completed(
-                json!({ "description": "Check the docs", "agent": "general" }),
+                json!({ "description": "Check the docs", "agent": "general", "model": "provider/model#default" }),
                 "done",
                 json!({ "sessionID": "ses_child", "status": "running" }),
             ),
@@ -652,7 +652,7 @@ fn a_subagent_row_opens_its_child_session() {
     let h = open(100, 30, messages, Vec::new());
     let screen = h.wait_for_all(&[
         "   ⋯ Explore Subagent — Survey the views · provider/model (high)\n",
-        "   ✓ General Subagent — Check the docs\n",
+        "   ✓ General Subagent — Check the docs · provider/model\n",
         "   ↳ Continue subagent — Resume\n",
     ]);
     assert!(!screen.contains("Background"), "{screen}");

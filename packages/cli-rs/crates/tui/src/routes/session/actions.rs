@@ -1,21 +1,24 @@
 //! Session commands are global for palette and slash completion; their keyboard bindings are base-mode only.
 
 use std::io::Write;
+use std::sync::Arc;
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
     ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, FileNotFoundError,
-    MediaHash, MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource,
-    PromptMention, PromptSkillAttachment, ProviderID, SessionBackgroundInput, SessionInboxCancelInput,
+    MediaHash, MessageListInputType, ModelInfo, ModelRef, PromptAgentAttachment, PromptFileAttachment,
+    PromptFileSource, PromptMention, PromptSkillAttachment, ProviderID, SessionBackgroundInput, SessionInboxCancelInput,
     SessionInboxInfo, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction,
     SessionMessageID, SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
+use opencode_store::location::Location;
 use opencode_tui_ui::keymap::Slash;
+use opencode_tui_ui::locale::titlecase;
 
 use super::find_view::{self, FindInner};
 use super::history::{self, Scan};
 use super::messages::images::media_hash;
-use super::scroll;
+use super::{model_label, scroll};
 use crate::dialogs::{export, fork, rename, timeline};
 use crate::prelude::*;
 use crate::prompt::draft::Draft;
@@ -292,11 +295,14 @@ impl Inner {
         if !self.known(tui) {
             return;
         }
+        let models = transcript_models(tui, &self.session);
         let fetch = transcript(tui, &self.session, None);
         tui.app.spawn(
             async move {
                 let transcript = fetch.await.ok()?;
-                let format = move || written(|out| markdown(&transcript, true, true, out));
+                let format = move || {
+                    written(|out| markdown(&transcript, models.as_deref().unwrap_or_default(), true, true, out))
+                };
                 tokio::task::spawn_blocking(format).await.ok().flatten()
             },
             bind!(tui, |tui, _, result: Option<String>| {
@@ -325,12 +331,18 @@ impl Inner {
             true,
             Rc::new(move |tui, choice| {
                 let json = choice.format == export::Format::Json;
+                let models = if json { None } else { transcript_models(tui, &session) };
                 let fetch = transcript(tui, &session, json.then_some(choice.sanitize));
                 // Formats on a blocking thread, straight into the file or into one string: a slow disk must not hold up
                 // the runtime that reads the event stream.
                 let job = async move {
                     let transcript = fetch.await.ok()?;
-                    tokio::task::spawn_blocking(move || save(&transcript, choice)).await.ok().flatten()
+                    tokio::task::spawn_blocking(move || {
+                        save(&transcript, models.as_deref().unwrap_or_default(), choice)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
                 };
                 tui.app.spawn(
                     job,
@@ -670,6 +682,14 @@ pub(crate) fn projected(
     })
 }
 
+/// Snapshots the session location's cached catalog without copying the models or moving the store off the UI thread.
+fn transcript_models(tui: &Tui, session: &SessionID) -> Option<Arc<[ModelInfo]>> {
+    tui.data.read(|state| {
+        let location = Location::from(&state.session(session)?.location);
+        state.location(Some(&location))?.model.clone()
+    })
+}
+
 /// `experimental.session.export`, read as the JSON the server sent, so a JSON export keeps its fields and order.
 fn transcript(
     tui: &Tui,
@@ -692,9 +712,9 @@ enum Exported {
 }
 
 /// Writes an export of `transcript` as `choice` asks: the text to copy, or the file it saved.
-fn save(transcript: &Value, choice: export::Choice) -> Option<Exported> {
+fn save(transcript: &Value, models: &[ModelInfo], choice: export::Choice) -> Option<Exported> {
     let write = |out: &mut dyn Write| match choice.format {
-        export::Format::Markdown => markdown(transcript, choice.thinking, choice.tools, out),
+        export::Format::Markdown => markdown(transcript, models, choice.thinking, choice.tools, out),
         export::Format::Json => {
             serde_json::to_writer_pretty(&mut *out, transcript)?;
             out.write_all(b"\n")
@@ -728,7 +748,13 @@ fn written(write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Option<
 }
 
 /// Writes each message as it is formatted, so the transcript is never held as text more than once.
-fn markdown(transcript: &Value, thinking: bool, tools: bool, out: &mut dyn Write) -> std::io::Result<()> {
+fn markdown(
+    transcript: &Value,
+    models: &[ModelInfo],
+    thinking: bool,
+    tools: bool,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
     let info = &transcript["info"];
     let title =
         serde_json::from_value(info.clone()).map(|info| crate::dialogs::session_list::title(&info)).unwrap_or_default();
@@ -741,7 +767,7 @@ fn markdown(transcript: &Value, thinking: bool, tools: bool, out: &mut dyn Write
         time("updated"),
     )?;
     let messages = transcript["messages"].as_array().into_iter().flatten();
-    for (index, body) in messages.filter_map(|message| message_markdown(message, thinking, tools)).enumerate() {
+    for (index, body) in messages.filter_map(|message| message_markdown(message, models, thinking, tools)).enumerate() {
         if index > 0 {
             out.write_all(b"\n\n---\n\n")?;
         }
@@ -750,7 +776,7 @@ fn markdown(transcript: &Value, thinking: bool, tools: bool, out: &mut dyn Write
     out.write_all(b"\n")
 }
 
-fn message_markdown(message: &Value, thinking: bool, tools: bool) -> Option<String> {
+fn message_markdown(message: &Value, models: &[ModelInfo], thinking: bool, tools: bool) -> Option<String> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match message["type"].as_str()? {
         "user" => Some(format!("## User\n\n{}", text(&message["text"]))),
@@ -771,7 +797,18 @@ fn message_markdown(message: &Value, thinking: bool, tools: bool) -> Option<Stri
                     _ => Some(tool_markdown(item)),
                 })
                 .collect();
-            (!content.is_empty()).then(|| format!("## Assistant\n\n{}", content.join("\n\n")))
+            if content.is_empty() {
+                return None;
+            }
+            let model = &message["model"];
+            let content = content.join("\n\n");
+            let (agent, provider, id) = (message["agent"].as_str(), model["providerID"].as_str(), model["id"].as_str());
+            if let (Some(agent), Some(provider), Some(id)) = (agent, provider, id) {
+                let agent = titlecase(agent);
+                let name = model_label::display_name(models, provider, id, model["variant"].as_str());
+                return Some(format!("## Assistant ({agent} · {name})\n\n{content}"));
+            }
+            Some(format!("## Assistant\n\n{content}"))
         }
         _ => None,
     }

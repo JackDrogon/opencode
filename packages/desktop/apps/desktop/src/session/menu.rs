@@ -12,6 +12,7 @@
 
 mod delete_tabs;
 mod split;
+mod transcript;
 
 pub(crate) use delete_tabs::{DeletedEntry, DeletedTab, tabs_with_pending_deletes};
 use delete_tabs::DELETED_TABS;
@@ -367,6 +368,16 @@ impl SessionMenuHost for App {
         }))
     }
 
+    fn model_display_names(&self) -> std::collections::HashMap<(String, String), String> {
+        self.composer_ext
+            .pickers
+            .catalog_untracked()
+            .models
+            .iter()
+            .map(|m| ((m.provider().to_owned(), m.id().to_owned()), m.name.to_string()))
+            .collect()
+    }
+
     fn save_file(&mut self, options: FileDialogOptions, tx: &mut Tx, on_done: SaveFileDone) {
         #[cfg(not(target_arch = "wasm32"))]
         tx.save_file(options, move |s: &mut App, answer, tx| {
@@ -536,6 +547,16 @@ impl Feature<App> for SessionMenuFeature {
             .describe(opencode_i18n::key!("rune.command.session.exportMarkdown.description"))
             .section("session")
             .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.copyMarkdown",
+                opencode_i18n::key!("rune.session.copyMarkdown"),
+                crate::commands::order::COPY_SESSION_MARKDOWN,
+                transcript::copy,
+            )
+            .section("session")
+            .when(|s| s.in_root_session() && s.live_server_ref().is_some()),
         );
         // `/cd <path>` mirrors the TUI's: the server resolves `~` and relative paths against the
         // session's directory, moving it to any folder, another project's too

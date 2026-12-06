@@ -401,7 +401,7 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
                 if tiles {
                     // A child can acquire its model after its row first appears.
                     if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
-                        (&m.provider, &m.id).hash(&mut h);
+                        m.hash(&mut h);
                     } else {
                         let sv = s.own_transcript_summary_version(&info.id);
                         entry.model_less.push((i, sv));

@@ -551,31 +551,14 @@ pub(super) fn insert_cached(
 }
 
 #[inline(never)]
-pub(super) fn footer_reply_model(
-    t: &Transcript,
-    ri: usize,
-    narrow: bool,
-) -> (Option<i64>, Option<&model::ModelRef>) {
-    let started = t.messages[..ri]
+pub(super) fn footer_started(t: &Transcript, ri: usize) -> Option<i64> {
+    t.messages[..ri]
         .iter()
         .rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
         .and_then(|i| match &t.messages[i] {
             Message::User { id, .. } => model::user_created(id),
             _ => None,
-        });
-    let model = if !narrow {
-        t.messages[..=ri]
-            .iter()
-            .rev()
-            .find_map(|m| match m {
-                Message::Assistant(a) => a.model.as_deref(),
-                _ => None,
-            })
-            .filter(|m| !m.id.is_empty() || !m.provider.is_empty())
-    } else {
-        None
-    };
-    (started, model)
+        })
 }
 
 pub(super) struct TurnTailHashInputs<'a> {

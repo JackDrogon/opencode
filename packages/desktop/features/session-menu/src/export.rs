@@ -140,8 +140,13 @@ pub fn export_session_as(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
     if !host.menus_mut().exports.step(&target, Event::Request) {
         return;
     }
-    let client = on_server(host, server, |h| h.live_server().cloned()).flatten();
-    let Some(client) = client else {
+    let fetched = on_server(host, server, |h| {
+        let client = h.live_server().cloned()?;
+        let model_names = (format == ExportFormat::Markdown).then(|| h.model_display_names());
+        Some((client, model_names))
+    })
+    .flatten();
+    let Some((client, model_names)) = fetched else {
         return failed(host, &target, t!("toast.session.export.failed.description").to_owned());
     };
     let Some(deliver) = host.deliverer() else {
@@ -152,7 +157,14 @@ pub fn export_session_as(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
         let result = match format {
             ExportFormat::Json => client.export_session(&job.1).await,
             ExportFormat::Markdown => client.export_payload(&job.1).await.map(|(info, messages)| {
-                (opencode_kit::client::export_filename_with_ext(&info, &job.1, format.ext()), crate::markdown::render(&info, &messages))
+                let names = model_names.as_ref();
+                let lookup = |provider: &str, id: &str| {
+                    names.and_then(|map| map.get(&(provider.to_owned(), id.to_owned())).map(String::as_str))
+                };
+                (
+                    opencode_kit::client::export_filename_with_ext(&info, &job.1, format.ext()),
+                    crate::markdown::render(&info, &messages, &lookup),
+                )
             }),
         };
         deliver(Box::new(move |h, tx| match result {

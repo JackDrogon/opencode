@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { formatRef, parse, switchLabel } from "../../src/util/model"
+import { displayName, formatRef, parse, switchLabel } from "../../src/util/model"
 
 describe("util.model", () => {
   test("splits provider from a nested model identifier", () => {
@@ -45,5 +45,14 @@ describe("util.model", () => {
     expect(switchLabel({ providerID: "anthropic", id: "sonnet", variant: "high" }, undefined, previous)).toBe(
       "Switched model to anthropic/sonnet/high",
     )
+  })
+
+  test("names a model with its variant", () => {
+    const models = [{ providerID: "anthropic", id: "opus", name: "Claude Opus" }]
+
+    expect(displayName({ providerID: "anthropic", id: "opus", variant: "max" }, models)).toBe("Claude Opus (max)")
+    expect(displayName({ providerID: "anthropic", id: "opus" }, models)).toBe("Claude Opus")
+    expect(displayName({ providerID: "anthropic", id: "opus", variant: "default" }, models)).toBe("Claude Opus")
+    expect(displayName({ providerID: "custom", id: "gone", variant: "high" }, models)).toBe("custom/gone (high)")
   })
 })

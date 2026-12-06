@@ -11,8 +11,13 @@ use serde_json::Value;
 const MIN_YEAR: i32 = (i32::MIN >> 13) + 1;
 const MAX_YEAR: i32 = (i32::MAX >> 13) - 1;
 
-/// Renders an export's `{ info, messages }` as the TUI's full Markdown transcript.
-pub fn render(info: &Value, messages: &[Value]) -> String {
+/// Renders an export's `{ info, messages }` as the TUI's full Markdown transcript, using
+/// `model_name` to resolve catalog display names for assistant reply headings.
+pub fn render<'a>(
+    info: &Value,
+    messages: &[Value],
+    model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+) -> String {
     let mut out = String::new();
     let time = |key: &str| locale_string(info["time"][key].as_f64().unwrap_or(f64::NAN));
     write!(
@@ -24,7 +29,7 @@ pub fn render(info: &Value, messages: &[Value]) -> String {
         time("updated"),
     )
     .ok();
-    for (index, body) in messages.iter().filter_map(message_markdown).enumerate() {
+    for (index, body) in messages.iter().filter_map(|message| message_markdown(message, model_name)).enumerate() {
         if index > 0 {
             out.push_str("\n\n---\n\n");
         }
@@ -93,7 +98,10 @@ fn locale_string(ms: f64) -> String {
     )
 }
 
-fn message_markdown(message: &Value) -> Option<String> {
+fn message_markdown<'a>(
+    message: &Value,
+    model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+) -> Option<String> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match message["type"].as_str()? {
         "user" => Some(format!("## User\n\n{}", text(&message["text"]))),
@@ -113,10 +121,42 @@ fn message_markdown(message: &Value) -> Option<String> {
                     _ => tool_markdown(item),
                 })
                 .collect();
-            (!content.is_empty()).then(|| format!("## Assistant\n\n{}", content.join("\n\n")))
+            if content.is_empty() {
+                return None;
+            }
+            let heading = assistant_heading(message, model_name);
+            Some(format!("## {heading}\n\n{}", content.join("\n\n")))
         }
         _ => None,
     }
+}
+
+fn assistant_heading<'a>(
+    message: &Value,
+    model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+) -> String {
+    let agent = message["agent"].as_str().filter(|s| !s.is_empty()).map(opencode_kit::model::capitalize);
+    let model = model_label(&message["model"], model_name);
+    match (agent, model) {
+        (Some(agent), Some(model)) => format!("Assistant ({agent} · {model})"),
+        (Some(agent), None) => format!("Assistant ({agent})"),
+        (None, Some(model)) => format!("Assistant ({model})"),
+        (None, None) => "Assistant".to_owned(),
+    }
+}
+
+fn model_label<'a>(
+    model: &Value,
+    model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+) -> Option<String> {
+    let provider = model["providerID"].as_str().unwrap_or_default();
+    let id = model["id"].as_str().unwrap_or_default();
+    if provider.is_empty() && id.is_empty() {
+        return None;
+    }
+    let name = model_name(provider, id);
+    let variant = model["variant"].as_str().unwrap_or_default();
+    Some(opencode_kit::model::reply_model_label(name, provider, id, variant))
 }
 
 fn tool_markdown(item: &Value) -> String {

@@ -332,6 +332,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn deliverer(&self) -> Option<HostDeliverer> {
         None
     }
+    /// Catalog display names keyed by `(provider_id, model_id)` for Markdown transcript export.
+    fn model_display_names(&self) -> std::collections::HashMap<(String, String), String> {
+        std::collections::HashMap::new()
+    }
     /// Opens a native save-file dialog and delivers the chosen path (or cancellation/error) to `on_done`.
     fn save_file(&mut self, options: FileDialogOptions, tx: &mut Tx, on_done: SaveFileDone) {
         drop((options, tx, on_done));
