@@ -2,9 +2,10 @@ export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { ai, type Model as AIModel, AIError, ProviderID } from "@opencode/ai/effect"
-import { Context, Effect, Layer, Schema, Struct } from "effect"
+import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { AISDKNative } from "./aisdk-native.js"
+import { Config } from "./config.js"
 import { Credential } from "./credential.js"
 import { Identity } from "./identity.js"
 import { Integration } from "./integration.js"
@@ -593,6 +594,7 @@ export const layer = Layer.effect(
     const identities = yield* Identity.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
+    const config = yield* Effect.serviceOption(Config.Service)
     const dependencies: Dependencies = {
       loadPackage: (specifier) => Provider.loadPackage(specifier, npm),
       loadAISDK: (model) => aisdk.model(model),
@@ -605,11 +607,6 @@ export const layer = Layer.effect(
       // Only an identity the provider names explicitly is used; one it doesn't define fails rather than falling back.
       const named = provider?.experimental?.identity
       const token = named === undefined ? undefined : yield* authorized(identities.token(named))
-      const connection =
-        token === undefined
-          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
-          : undefined
-      const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
       const defaults = inheritedSettings(provider, selectedVariant.package)
@@ -639,6 +636,13 @@ export const layer = Layer.effect(
                 apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
+      // A provider key from the config documents wins over the connection, which is neither used nor refreshed.
+      const entries = token === undefined && Option.isSome(config) ? yield* config.value.entries() : []
+      const connection =
+        token === undefined && !Provider.configuredAPIKey(entries, selected.providerID)
+          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
+          : undefined
+      const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const providerScope = {
         id: selectedVariant.providerID,
         canonical: selectedVariant.canonical ?? provider?.canonical,
@@ -759,5 +763,5 @@ function withKeylessAuth(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node, Config.node],
 })

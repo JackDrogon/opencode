@@ -5,8 +5,8 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
 import { Model } from "../../model.js"
+import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
-import { foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -102,10 +102,11 @@ export function createLocalProviderPlugin<Discovered>(input: {
           discoveryLocks.set(current.root, lock)
           return yield* lock.withPermit(
             Effect.gen(function* () {
-              // A key saved with /connect or set in the integration's env var wins over config, as it does for requests.
+              // A configured key wins over one saved with /connect or set in the integration's env var, as it does for
+              // requests; an empty one counts as unset.
               const active = yield* activeCredential(ctx, input.providerID)
               const connected = active.connection !== undefined
-              const apiKey = active.credential?.type === "key" ? active.credential.key : current.apiKey
+              const apiKey = current.apiKey || (active.credential?.type === "key" ? active.credential.key : undefined)
               const cached = discovery.get(current.root)
               if (cached && cached.apiKey === apiKey && Date.now() - cached.checked < Duration.toMillis(interval))
                 return { source: current, connected, models: cached.models }
@@ -228,7 +229,7 @@ function createClient(
 }
 
 function configured(entries: readonly Entry[], providerID: string, origin: string | undefined, suffix: RegExp) {
-  const settings = foldSettings(entries, providerID, undefined)
+  const settings = Provider.foldSettings(entries, providerID, undefined)
   const baseURL = (
     typeof settings?.baseURL === "string"
       ? settings.baseURL
