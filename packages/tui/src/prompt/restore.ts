@@ -2,9 +2,8 @@ import { useRenderer } from "@opentui/solid"
 import { useClient } from "../context/client"
 import { useToast } from "../ui/toast"
 import { isMissingMedia } from "../util/media"
-import { restoredPromptInput, type ProjectedPrompt } from "./codec"
+import { editableInputToPromptInfo, restoredPromptInput, type ProjectedPrompt } from "./codec"
 import type { PromptInfo } from "./history"
-import { promptMentionsToCells } from "./mention"
 
 /**
  * Reads a sent prompt back for the composer, with its images as bytes. Reading before an undo or revert means a failed
@@ -34,6 +33,6 @@ export function usePromptRestore() {
             : `${missing} images in this message are no longer stored, so they can't be restored`,
         variant: "warning",
       })
-    return { ...promptMentionsToCells(prompt, renderer.widthMethod), pasted: [] }
+    return editableInputToPromptInfo(prompt, renderer.widthMethod)
   }
 }
