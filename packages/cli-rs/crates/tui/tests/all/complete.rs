@@ -331,6 +331,7 @@ fn agent_mentions_are_one_unit_and_are_sent_as_parts() {
     );
     assert_eq!(sent[0].1["files"], json!([]));
 
+    setup.tui.navigate(opencode_tui::Route::Home);
     setup.app.press("up");
     assert_eq!(setup.text(), "please ask @general now");
     let marks = setup.textarea().extmarks();

@@ -10,6 +10,8 @@ use rune::{KeyEvent, TextEdit, Tx};
 use crate::App;
 use crate::prompt_history::PromptHistory;
 
+pub(crate) mod recall;
+
 /// `App`-specialized history popover wrapper.
 pub mod history {
     use rune::{Cx, El};
@@ -61,6 +63,10 @@ impl SuggestionsHost for App {
             || self.composer_ext.pickers.open().is_some()
             || self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             || self.settings_open()
+    }
+
+    fn session_history_key(&mut self, up: bool, tx: &mut Tx) -> Option<bool> {
+        recall::key(self, up, tx)
     }
 
     fn composer_has_attachments_or_quotes(&self) -> bool {
@@ -142,6 +148,9 @@ impl SuggestionsHost for App {
 
 impl App {
     pub fn suggest(&mut self, event: machine::Event<'_>, tx: &mut Tx) -> bool {
+        if matches!(event, machine::Event::Close) {
+            recall::reset(self);
+        }
         crate::model_prefs::ensure_prompt_history(self);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { (crate::attachments::split::eager_module().suggest)(self, event, tx) }
@@ -197,13 +206,25 @@ impl App {
     pub fn history_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::model_prefs::ensure_prompt_history(self);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { (crate::attachments::split::eager_module().history_key)(self, ev, tx) }
+        let handled = (crate::attachments::split::eager_module().history_key)(self, ev, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        if let Some(m) = crate::attachments::split::ready_module(self) {
+        let handled = if let Some(m) = crate::attachments::split::ready_module(self) {
             (m.history_key)(self, ev, tx)
         } else {
             crate::attachments::split::actions::history_key(self, ev, tx)
+        };
+        if handled && ev.mods.shift {
+            recall::reset(self);
         }
+        handled
+    }
+
+    pub(crate) fn cancel_session_recall_read(&mut self) {
+        recall::cancel_read(self);
+    }
+
+    pub(crate) fn reset_session_recall(&mut self) {
+        recall::reset(self);
     }
 
     pub fn open_commands(&mut self, tx: &mut Tx) {
@@ -248,6 +269,7 @@ impl App {
     }
 
     pub fn suggest_drop(&mut self) {
+        recall::reset(self);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (crate::attachments::split::eager_module().suggest_drop)(self);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -266,6 +288,7 @@ impl App {
     }
 
     pub fn suggest_edited(&mut self) {
+        recall::reset(self);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         (crate::attachments::split::eager_module().suggest_edited)(self);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -305,9 +328,10 @@ impl App {
 
     pub fn poll_suggestions(&mut self, tx: &mut Tx) -> bool {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { (crate::attachments::split::eager_module().poll_suggestions)(self, tx) }
+        let suggestions = (crate::attachments::split::eager_module().poll_suggestions)(self, tx);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        crate::attachments::split::ready_module(self).is_some_and(|m| (m.poll_suggestions)(self, tx))
+        let suggestions = crate::attachments::split::ready_module(self).is_some_and(|m| (m.poll_suggestions)(self, tx));
+        suggestions | recall::poll(self, tx)
     }
 
     pub fn history_rows(&self, query: &str) -> Vec<(String, String)> {

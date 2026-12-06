@@ -324,14 +324,14 @@ fn a_composer_edit_is_not_overtaken_by_the_next_signal() {
 
 #[test]
 fn a_set_starts_the_history_over() {
-    let setup = session();
-    for (count, text) in [(1, "one"), (2, "two")] {
-        setup.app.type_text(text);
-        setup.app.press("return");
-        setup.wait_request("POST", "/api/session/ses_a/prompt", count);
-        setup.wait("the clear", || setup.textarea().text().is_empty());
-    }
+    let messages = serde_json::json!({
+        "data": [support::user("msg_two", 2, "two"), support::user("msg_one", 1, "one")], "cursor": {}
+    });
+    let setup = Setup::serving(session_route(), vec![("/api/session/ses_a/message", messages)], 90);
+    add(&setup);
+    setup.ready();
     setup.app.press("up");
+    setup.wait("the newest recalled prompt", || setup.textarea().text() == "two");
     setup.app.press("up");
     assert_eq!(setup.textarea().text(), "one");
     setup.tui.keymap.dispatch("p0a.set", Some("fresh"));
@@ -339,7 +339,7 @@ fn a_set_starts_the_history_over() {
     // The first up moves to the start of the text, the second to the newest entry.
     setup.app.press("up");
     setup.app.press("up");
-    assert_eq!(setup.textarea().text(), "two");
+    setup.wait("the browse to restart at the newest prompt", || setup.textarea().text() == "two");
 }
 
 #[test]

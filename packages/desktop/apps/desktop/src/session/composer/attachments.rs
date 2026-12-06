@@ -587,6 +587,7 @@ impl Feature<App> for ComposerInputFeature {
             .register_slot(&crate::prompt_history::PROMPTS)
             .register_slot(&crate::suggestions::SUGGEST)
             .register_slot(&crate::add_menu::ADD_MENU);
+        crate::suggestions::recall::register(builder);
         #[cfg(target_os = "windows")]
         builder.register_slot(&crate::session::composer::win_clipboard::PENDING);
         builder.add_setup("composer_input.attach_waker", |s, waker| {

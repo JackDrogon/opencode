@@ -72,6 +72,7 @@ mod plugins;
 mod program_resume;
 mod prompt;
 mod prompt_footer;
+mod prompt_history;
 mod pump;
 mod queue;
 mod quiet;

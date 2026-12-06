@@ -55,6 +55,10 @@ impl App {
     }
 
     pub(super) fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // Down gives up its pending Up even when a picker or the caret takes the key.
+        if ev.key == Key::Down {
+            self.cancel_session_recall_read();
+        }
         crate::tab_hints::key_down(self, ev, tx);
         if crate::keys::field_overlay_key(self, ev, tx)
             || (!crate::key_sequence::is_pending(self)

@@ -1,13 +1,20 @@
+import type { WidthMethod } from "@opentui/core"
 import { mediaHashFromUri, type PromptAttachment } from "@opencode/client"
 import type { Prompt, PromptInput } from "@opencode/schema"
 import { Skill } from "@opencode/schema/skill"
 import type { Types } from "effect"
+import type { PromptInfo } from "./history"
+import { promptMentionsToCells } from "./mention"
 
 export type EditablePromptInput = Types.DeepMutable<PromptInput.Prompt>
 
 export type ProjectedPrompt = Pick<Prompt, "text" | "agents"> & {
   readonly files?: ReadonlyArray<PromptAttachment>
   readonly skills?: ReadonlyArray<{ readonly id: string; readonly mention?: PromptInput.SkillAttachment["mention"] }>
+}
+
+export function editableInputToPromptInfo(prompt: EditablePromptInput, widthMethod: WidthMethod): PromptInfo {
+  return { ...promptMentionsToCells(prompt, widthMethod), pasted: [] }
 }
 
 /** A projected prompt as composer input. Files the server kept as `media:<hash>` refs stay refs. */

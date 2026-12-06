@@ -421,6 +421,7 @@ impl Drop for Prompt {
         if let Some(pill) = inner.quiet_pill.get() {
             let _ = pill.hide_immediate();
         }
+        inner.history.cancel();
         let Some(tui) = inner.tui.upgrade() else { return };
         let text = inner.textarea.text();
         if !text.is_empty() {
@@ -641,6 +642,7 @@ impl Inner {
     }
 
     pub(crate) fn restore(&self, prompt: Value) {
+        self.history.cancel();
         let text = prompt.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
         let mode = match prompt.get("mode").and_then(Value::as_str) {
             Some("shell") => Mode::Shell,
@@ -746,7 +748,9 @@ impl Inner {
     }
 
     pub(crate) fn set_mode(&self, mode: Mode) {
-        self.mode.set(mode);
+        if self.mode.replace(mode) != mode {
+            self.history.cancel();
+        }
         if let Some(tui) = self.tui.upgrade() {
             self.refresh(&tui);
         }
@@ -1154,12 +1158,16 @@ pub(crate) fn border_chars(vertical: char, bottom_left: char, horizontal: char) 
 
 fn connect(inner: &Rc<Inner>) {
     inner.textarea.on_change(bind!(inner, |prompt, _, text| {
+        prompt.history.cancel();
         prompt.prompt.borrow_mut()["text"] = Value::String(text.to_owned());
         parts::sync(&prompt);
         prompt.parts_changed();
         if let Some(complete) = prompt.autocomplete.get() {
             complete.on_input(text);
         }
+    }));
+    inner.textarea.on_cursor_change(bind!(inner, |prompt, _, _, _| {
+        prompt.history.cancel();
     }));
     super::paste::connect(inner);
     inner.textarea.on_submit(bind!(inner, |prompt, _, _| {
@@ -1358,15 +1366,10 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             .bindings(["prompt.clear"]),
         // History moves the cursor first, then steps (`prompt.history.*`).
         KeymapLayer::new(vec![
-            TuiCommand::new(
-                "prompt.history.previous",
-                run(|prompt, tui| history::previous(prompt, &tui.prompt.history)),
-            )
-            .title("Previous prompt history")
-            .group("Prompt"),
-            TuiCommand::new("prompt.history.next", run(|prompt, tui| history::next(prompt, &tui.prompt.history)))
-                .title("Next prompt history")
+            TuiCommand::new("prompt.history.previous", run(history::previous))
+                .title("Previous prompt history")
                 .group("Prompt"),
+            TuiCommand::new("prompt.history.next", run(history::next)).title("Next prompt history").group("Prompt"),
         ])
         .target(target)
         .priority(1),

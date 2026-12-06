@@ -304,6 +304,8 @@ fn history_steps_through_submitted_prompts_and_is_written_as_typescript_writes_i
          {\"text\":\"second\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\"}\n"
     );
 
+    setup.tui.navigate(Route::Home);
+    setup.ready();
     setup.app.press("up");
     assert_eq!(setup.textarea().text(), "second");
     setup.app.press("up");
@@ -405,6 +407,8 @@ fn down_past_the_newest_entry_restores_the_draft_text_and_shell_mode() {
     setup.app.type_text("previous");
     setup.app.press("return");
     setup.wait_history(1);
+    setup.tui.navigate(Route::Home);
+    setup.ready();
     setup.app.type_text("!echo pen");
     setup.wait_for("Shell");
     setup.app.press("ctrl+a");
@@ -425,6 +429,8 @@ fn clearing_a_recalled_entry_drops_the_draft_so_down_stays_empty() {
     setup.app.type_text("previous");
     setup.app.press("return");
     setup.wait_history(1);
+    setup.tui.navigate(Route::Home);
+    setup.ready();
     setup.app.type_text("unsent");
     setup.app.press("ctrl+a");
     setup.app.press("up");
@@ -466,7 +472,9 @@ fn shell_mode_runs_the_command_and_its_keys_leave_it() {
     setup.wait_for("Build");
     let history = setup.wait_history(1);
     assert!(history.ends_with("\"mode\":\"shell\"}\n"), "{history}");
-    // Up restores the entry in shell mode.
+    // Home's Up restores the globally saved entry in shell mode.
+    setup.tui.navigate(Route::Home);
+    setup.ready();
     setup.app.press("up");
     assert_eq!(setup.textarea().text(), "ls -la");
     setup.wait_for("Shell");
@@ -743,7 +751,7 @@ fn history_file_is_shared_with_typescript() {
     let home = opencode_util::temp::TempDir::new().unwrap();
     std::fs::create_dir_all(home.path().join("state")).unwrap();
     std::fs::copy(state.join("prompt-history.jsonl"), home.path().join("state/prompt-history.jsonl")).unwrap();
-    let again = Setup::with_home(session_route(), home);
+    let again = Setup::with_home(Route::Home, home);
     again.ready();
     let loaded = again.app.wait_until(WAIT, || {
         again.app.press("up");

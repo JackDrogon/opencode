@@ -11,6 +11,7 @@ import {
   keepPromptMedia,
   MAX_HISTORY_ENTRIES,
   parsePromptHistory,
+  recallablePrompts,
   removePrompt,
   persistablePrompt,
   promptMediaDirectory,
@@ -25,6 +26,43 @@ const entry = (text: string, files: PromptInfo["files"] = []): PromptInfo => ({
   files,
   agents: [],
   pasted: [],
+})
+
+describe("recallable session prompts", () => {
+  test("keeps the order it is given, whatever the message IDs", () => {
+    // A fork copies messages under IDs such as `<event>_9` and `<event>_10`, which don't sort by position.
+    const prompts = recallablePrompts([
+      { id: "msg_fork_9", text: "nine" },
+      { id: "msg_fork_10", text: "ten" },
+    ])
+    expect(prompts.map((prompt) => prompt.text)).toEqual(["nine", "ten"])
+  })
+
+  test("skips messages with neither text nor files", () => {
+    const prompts = recallablePrompts([
+      { id: "msg_1", text: "kept" },
+      { id: "msg_2", text: " \n" },
+      {
+        id: "msg_3",
+        text: "",
+        files: [
+          { uri: "file:///a.png", mime: "image/png", name: "a.png", source: { type: "uri", uri: "file:///a.png" } },
+        ],
+      },
+    ])
+    expect(prompts.map((prompt) => prompt.id)).toEqual(["msg_1", "msg_3"])
+  })
+
+  test("keeps the newest of a run of identical prompts", () => {
+    const prompts = recallablePrompts([
+      { id: "msg_1", text: "again" },
+      { id: "msg_2", text: "again" },
+      { id: "msg_3", text: "other" },
+      { id: "msg_4", text: "again" },
+      { id: "msg_5", text: "again", agents: [{ name: "plan" }] },
+    ])
+    expect(prompts.map((prompt) => prompt.id)).toEqual(["msg_2", "msg_3", "msg_4", "msg_5"])
+  })
 })
 
 describe("prompt history", () => {

@@ -6,7 +6,9 @@ use std::ops::ControlFlow;
 
 use opencode_api::client::Client;
 use opencode_api::error::Error;
-use opencode_api::generated::{MessageListInput, MessageListInputType, MessageListOutput};
+use opencode_api::generated::{
+    MessageListInput, MessageListInputOrder, MessageListInputType, MessageListOutput, SessionMessageUser,
+};
 use opencode_store::State;
 
 use crate::prelude::*;
@@ -158,6 +160,33 @@ impl Pages for Client {
         let client = self.clone();
         async move { client.message_list(&input).await }
     }
+}
+
+/// The session composer's sent prompts, newest first. The continuation already carries its order.
+pub(crate) async fn sent_prompt_page(
+    pages: &impl Pages,
+    session: SessionID,
+    cursor: Option<String>,
+) -> Result<(Vec<SessionMessageUser>, Option<String>), Error> {
+    const LIMIT: usize = 20;
+    let input = MessageListInput {
+        session_id: session,
+        limit: Some(LIMIT as i64),
+        order: cursor.is_none().then_some(MessageListInputOrder::Desc),
+        cursor,
+        r#type: Some(MessageListInputType::User),
+    };
+    let page = pages.page(input).await?;
+    let users: Vec<_> = page
+        .data
+        .into_iter()
+        .filter_map(|message| match message {
+            SessionMessageInfo::User(user) => Some(user),
+            _ => None,
+        })
+        .collect();
+    let next = page.cursor.next.flatten().filter(|_| users.len() >= LIMIT);
+    Ok((users, next))
 }
 
 /// Feeds `feed` the messages of `session` older than its loaded ones, a page at a time and newest first, from the

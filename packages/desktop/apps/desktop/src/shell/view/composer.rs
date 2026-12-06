@@ -649,6 +649,7 @@ impl ComposerHost for App {
         if opencode_ui::style::touch_controls() && crate::popup::field_menu_open(self) {
             crate::popup::dismiss(self, tx);
         }
+        self.reset_session_recall();
         // A commit can arrive before the sequence's focus poll ever sees the preedit.
         if tx.input_cause() == Some(rune::InputCause::ImeCommit) {
             crate::key_sequence::cancel(self, tx);
@@ -698,6 +699,7 @@ impl ComposerHost for App {
         }
     }
     fn composer_on_selection(&mut self, tx: &mut Tx) {
+        self.cancel_session_recall_read();
         if self.composer_docked_actions()
             || self.settings_open()
             || self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()

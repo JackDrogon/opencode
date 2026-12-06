@@ -217,8 +217,13 @@ pub(crate) fn history_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         queue_suggest(s, None, |origin| PendingSuggest::HistoryKey { origin, event: Box::new(event), popover: true }, tx);
         return true;
     }
-    if open
-        || (!browsing && !up)
+    if open {
+        return false;
+    }
+    if let Some(handled) = SuggestionsHost::session_history_key(s, up, tx) {
+        return handled;
+    }
+    if (!browsing && !up)
         || !has_entries
         || !session_view::composer::history::can_step(up, s.composer.text.len(), s.composer.focus, browsing)
     {

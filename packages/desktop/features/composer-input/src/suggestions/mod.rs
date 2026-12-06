@@ -56,6 +56,11 @@ pub trait SuggestionsHost {
     fn history_key_blocked(&self) -> bool {
         false
     }
+    /// Plain arrows in a session use its delivered prompts, never the saved global list.
+    /// `None` delegates to the global list (home and new drafts).
+    fn session_history_key(&mut self, _up: bool, _tx: &mut Tx) -> Option<bool> {
+        None
+    }
     /// Whether the composer holds non-text attachments or quotes (makes `+ -> Commands` open the
     /// command menu with its own search field instead of inline `/`).
     fn composer_has_attachments_or_quotes(&self) -> bool {
@@ -565,10 +570,13 @@ fn history_key_in(
     if ev.mods.shift {
         return up && open_history(host, tx, open);
     }
-    let browsing = matches!(host.suggest().state, Popover::Browsing { .. });
     if host.suggest().state.is_open() {
         return false;
     }
+    if let Some(handled) = host.session_history_key(up, tx) {
+        return handled;
+    }
+    let browsing = matches!(host.suggest().state, Popover::Browsing { .. });
     let (len, caret) = {
         let composer = host.composer();
         (composer.text.len(), composer.focus)

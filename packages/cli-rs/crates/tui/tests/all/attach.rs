@@ -18,6 +18,10 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z
 
 fn fake() -> Fake {
     Fake::new(|seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("POST", "/api/session") => {
+            let session = support::merge(support::catalog_session(), json!({ "id": seen.body["id"] }));
+            (200, json!({ "data": session }))
+        }
         ("GET", "/api/model") => {
             let model = support::merge(
                 support::model("p", "m", "Model M"),
@@ -112,11 +116,14 @@ fn long_pastes_collapse_into_parts_that_send_their_text() {
     setup.app.type_text("go");
     let sent = setup.submit();
     assert_eq!(sent["text"], format!("see one\ntwo\nthree {long} go"));
-    // History keeps the parts, so Up brings back the labels and the text behind them.
+    // Home history keeps the collapsed labels and their paste parts.
+    setup.tui.navigate(opencode_tui::Route::Home);
     setup.app.press("up");
     setup.wait_text("see [Pasted ~3 lines] [Pasted ~1 lines] go");
+    assert_eq!(setup.textarea().extmarks().len(), 2);
     let sent = setup.submit();
     assert_eq!(sent["text"], format!("see one\ntwo\nthree {long} go"));
+    setup.tui.navigate(support::session_route("ses_a"));
     // A paste replaces a selection that ends after the cursor, and its part marks its own label.
     setup.app.type_text("a");
     setup.app.press("up");
