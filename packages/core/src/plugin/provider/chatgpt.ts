@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
@@ -13,7 +13,7 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredSettings } from "./configured.js"
+import { documentSettings, signInBlocked } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -106,7 +106,12 @@ const decodeMetadata = Schema.decodeUnknownOption(
   }),
 )
 
-const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, storage: Context["storage"]) =>
+const signIn = (
+  app: App.Info,
+  active: () => Credential.OAuth | undefined,
+  storage: Context["storage"],
+  keyed: () => boolean,
+) =>
   ({
     integrationID,
     method: {
@@ -116,6 +121,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
     },
     authorize: () =>
       Effect.gen(function* () {
+        if (keyed()) return yield* Effect.fail(signInBlocked(providerID))
         const storedHostID = yield* storage.get("chatgpt-agent-host-id")
         const hostID = typeof storedHostID === "string" ? storedHostID : `urn:uuid:${crypto.randomUUID()}`
         if (typeof storedHostID !== "string") yield* storage.set("chatgpt-agent-host-id", hostID)
@@ -239,17 +245,29 @@ export const ChatGPTPlugin = define({
     const loading = Semaphore.makeUnsafe(1)
     let chatgpt: Credential.OAuth | undefined
     let source: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
+    // Decided before the sign-in is offered, so none can start before the first load reads the config.
+    let keyed = Provider.apiKey(yield* documentSettings(providerID)) !== undefined
+    let customBaseURL = false
+    // The catalog's endpoint, read before this plugin's transform points the provider at ChatGPT; like one the config
+    // sets, it may not decode zstd.
+    const providers = yield* Provider.Service
+    const catalogBaseURL = (yield* providers.get(providerID))?.settings?.baseURL
 
     const load = Effect.fn("ChatGPTPlugin.load")(function* () {
       const { connection, credential } = yield* storedCredential(ctx, integrationID)
-      chatgpt = credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
-      const previous = source
+      // Config applies after provider plugins, so read it here: a configured apiKey keeps the ChatGPT sign-in off and
+      // refuses new sign-ins, and a custom baseURL may not decode zstd.
+      const configured = yield* documentSettings(providerID)
+      keyed = Provider.apiKey(configured) !== undefined
+      chatgpt = !keyed && credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
+      const previous = { source, customBaseURL }
       source = chatgpt ? connection : undefined
-      return !Equal.equals(previous, source)
+      customBaseURL = catalogBaseURL !== undefined || configured?.baseURL !== undefined
+      return !Equal.equals(previous.source, source) || previous.customBaseURL !== customBaseURL
     })
 
     yield* ctx.integration.transform((editor) => {
-      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage))
+      editor.method.update(signIn(ctx.app, () => chatgpt, ctx.storage, () => keyed))
     })
     yield* Effect.forEach(
       yield* credentials.list(Integration.ID.make("openai")),
@@ -303,8 +321,6 @@ export const ChatGPTPlugin = define({
         }),
       { providerID },
     )
-    // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
-    const configured = yield* configuredSettings(providerID)
     yield* ctx.provider.transform((providers) => {
       const item = providers.get(providerID)
       if (!item) return
@@ -315,7 +331,7 @@ export const ChatGPTPlugin = define({
           transport: "http",
           compaction: { type: "summary" },
           // ChatGPT sign-in rejects uncompressed bodies over ~1 MiB and decodes zstd.
-          ...(configured?.baseURL === undefined ? { encoding: provider.settings?.encoding ?? "zstd" } : {}),
+          ...(!customBaseURL ? { encoding: provider.settings?.encoding ?? "zstd" } : {}),
         })
       })
       const updated = providers.get(providerID)
@@ -347,10 +363,14 @@ export const ChatGPTPlugin = define({
         })
       }
     })
-    yield* ProviderRefresh.onSwitch(
-      integrationID,
-      loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
-    )
+    const update = loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload()))
+    yield* ProviderRefresh.onSwitch(integrationID, update)
+    // Config changes don't restart this plugin, and adding or removing an apiKey switches the ChatGPT sign-in. Loading
+    // again once subscribed picks up a change made since the first load.
+    yield* ctx.event
+      .subscribe({ types: ["config.updated"] })
+      .pipe(Stream.runForEach(() => update), Effect.forkScoped({ startImmediately: true }))
+    yield* update
   }),
 } satisfies PluginInternal.InternalPlugin)
 

@@ -1,7 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -12,7 +12,7 @@ import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredSettings } from "./configured.js"
+import { documentSettings, signInBlocked } from "./configured.js"
 import { storedCredential } from "./credential-settings.js"
 import { OpenAISubscriptionModels } from "./openai-subscription-models.js"
 import { ProviderRefresh } from "./refresh.js"
@@ -55,7 +55,7 @@ const Claims = Schema.fromJsonString(
 )
 const decodeClaims = Schema.decodeUnknownOption(Claims)
 
-const browser = (app: App.Info) =>
+const browser = (app: App.Info, keyed: () => boolean) =>
   ({
     integrationID: Integration.ID.make("openai"),
     method: {
@@ -65,6 +65,7 @@ const browser = (app: App.Info) =>
     },
     authorize: () =>
       Effect.gen(function* () {
+        if (keyed()) return yield* Effect.fail(signInBlocked("openai"))
         const pkce = yield* OauthLoopback.pkce()
         const state = OauthLoopback.random()
         const code = yield* Deferred.make<string, Error>()
@@ -181,7 +182,7 @@ function addressInUse(error: Error) {
   return "code" in error && error.code === "EADDRINUSE"
 }
 
-const headless = (app: App.Info) =>
+const headless = (app: App.Info, keyed: () => boolean) =>
   ({
     integrationID: Integration.ID.make("openai"),
     method: {
@@ -191,6 +192,7 @@ const headless = (app: App.Info) =>
     },
     authorize: () =>
       Effect.gen(function* () {
+        if (keyed()) return yield* Effect.fail(signInBlocked("openai"))
         const device = yield* request<{ device_auth_id: string; user_code: string; interval: string }>(
           `${issuer}/api/accounts/deviceauth/usercode`,
           {
@@ -247,30 +249,42 @@ export const OpenAIPlugin = define({
   effect: Effect.fn(function* (ctx) {
     const loading = Semaphore.makeUnsafe(1)
     let chatgpt: Credential.OAuth | undefined
+    // Decided before the sign-ins are offered, so none can start before the first load reads the config.
+    let keyed = Provider.apiKey(yield* documentSettings(Provider.ID.openai)) !== undefined
+    let customBaseURL = false
+    // The catalog's endpoint, read before this plugin's transform points the provider at ChatGPT; like one the config
+    // sets, it may not decode zstd.
+    const providers = yield* Provider.Service
+    const catalogBaseURL = (yield* providers.get(Provider.ID.openai))?.settings?.baseURL
 
     const load = Effect.fn("OpenAIPlugin.load")(function* () {
       const { credential } = yield* storedCredential(ctx, "openai")
-      const previous = chatgpt
+      // Config applies after provider plugins, so read it here: a configured apiKey keeps the ChatGPT login off and
+      // refuses new sign-ins, and a custom baseURL may not decode zstd.
+      const configured = yield* documentSettings(Provider.ID.openai)
+      const previous = { chatgpt, customBaseURL }
+      customBaseURL = catalogBaseURL !== undefined || configured?.baseURL !== undefined
+      keyed = Provider.apiKey(configured) !== undefined
       chatgpt =
+        !keyed &&
         credential?.type === "oauth" &&
         (credential.methodID === browserMethodID || credential.methodID === headlessMethodID)
           ? credential
           : undefined
       return (
-        (previous === undefined) !== (chatgpt === undefined) ||
-        previous?.metadata?.accountID !== chatgpt?.metadata?.accountID
+        (previous.chatgpt === undefined) !== (chatgpt === undefined) ||
+        previous.chatgpt?.metadata?.accountID !== chatgpt?.metadata?.accountID ||
+        previous.customBaseURL !== customBaseURL
       )
     })
 
     yield* ctx.integration.transform((editor) => {
-      editor.method.update(browser(ctx.app))
-      editor.method.update(headless(ctx.app))
+      editor.method.update(browser(ctx.app, () => keyed))
+      editor.method.update(headless(ctx.app, () => keyed))
     })
     yield* load()
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
-    // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
-    const configured = yield* configuredSettings(Provider.ID.openai)
     yield* ctx.provider.transform((providers) => {
       const item = providers.get(Provider.ID.openai)
       if (!item) return
@@ -280,7 +294,7 @@ export const OpenAIPlugin = define({
           transport: provider.settings?.transport ?? "websocket",
           ...(chatgpt ? { baseURL: codexBaseURL } : {}),
           // The ChatGPT backend rejects uncompressed bodies over ~1 MiB and decodes zstd.
-          ...(chatgpt && configured?.baseURL === undefined ? { encoding: provider.settings?.encoding ?? "zstd" } : {}),
+          ...(chatgpt && !customBaseURL ? { encoding: provider.settings?.encoding ?? "zstd" } : {}),
         })
         if (!chatgpt) return
         provider.headers = Provider.mergeHeaders(provider.headers, {
@@ -345,10 +359,14 @@ export const OpenAIPlugin = define({
       })
     for (const name of ["context", "compaction"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
-    yield* ProviderRefresh.onSwitch(
-      "openai",
-      loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload())),
-    )
+    const update = loading.withPermit(ProviderRefresh.reloadIfChanged(load(), ctx.provider.reload()))
+    yield* ProviderRefresh.onSwitch("openai", update)
+    // Config changes don't restart this plugin, and adding or removing an apiKey switches the ChatGPT login. Loading
+    // again once subscribed picks up a change made since the first load.
+    yield* ctx.event
+      .subscribe({ types: ["config.updated"] })
+      .pipe(Stream.runForEach(() => update), Effect.forkScoped({ startImmediately: true }))
+    yield* update
   }),
 } satisfies PluginInternal.InternalPlugin)
 

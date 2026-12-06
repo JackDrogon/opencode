@@ -3,6 +3,7 @@ export * as Provider from "./provider.js"
 import { Context, Effect, Layer, Option, Schema, Stream, Struct } from "effect"
 import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
+import type { Document, Entry } from "@opencode/schema/config"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { HttpTimeout, type LanguageModel } from "@opencode/ai/effect"
 import { Npm } from "@opencode/util/npm"
@@ -130,6 +131,27 @@ const decodeTls = Schema.decodeUnknownOption(Provider.Tls)
 export function tls(settings: Readonly<Record<string, unknown>>) {
   const value = Option.getOrUndefined(decodeTls(settings.tls))
   return value?.cert && value.key ? value : undefined
+}
+
+/** Folds the `settings` the config documents set for a provider onto `initial`, in load order. */
+export function foldSettings(entries: readonly Entry[], id: string, initial: Settings | undefined) {
+  return entries
+    .filter((entry): entry is Document => entry.type === "document")
+    .reduce((settings, entry) => AISDKNative.mergeOverlay(settings, entry.info.providers?.[id]?.settings), initial)
+}
+
+/** The `apiKey` in settings; an empty string clears it. */
+export function apiKey(settings: Readonly<Record<string, unknown>> | undefined) {
+  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
+}
+
+/**
+ * The `apiKey` the config documents set for a provider. It wins over the integration's saved or env connection, so a
+ * gateway key in config is never replaced by a stored login. Keys plugins write into provider settings, such as
+ * OpenCode's "public" placeholder, don't count, and neither do model-level keys.
+ */
+export function configuredAPIKey(entries: readonly Entry[], id: string) {
+  return apiKey(foldSettings(entries, id, undefined))
 }
 
 export const Request = Provider.Request

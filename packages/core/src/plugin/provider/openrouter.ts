@@ -8,7 +8,6 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldSettings } from "./configured.js"
 import { activeCredential } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 
@@ -30,7 +29,13 @@ export const OpenRouterPlugin = define({
     const readSettings = Effect.fnUntraced(function* () {
       const current = (yield* providers.get(Provider.ID.openrouter))?.settings
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
-      return foldSettings(entries, Provider.ID.openrouter, current)
+      const settings = Provider.foldSettings(entries, Provider.ID.openrouter, current)
+      return {
+        baseURL: settings?.baseURL,
+        // A key the config documents set wins over the connection; one only a plugin set is the fallback.
+        configured: Provider.configuredAPIKey(entries, Provider.ID.openrouter),
+        apiKey: Provider.apiKey(settings),
+      }
     })
     const discovered = yield* ProviderRefresh.start({
       integrationID,
@@ -40,9 +45,9 @@ export const OpenRouterPlugin = define({
       load: Effect.fn("OpenRouterPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
         const settings = yield* readSettings()
-        const apiKey = credential?.type === "key" ? credential.key : configuredAPIKey(settings)
+        const apiKey = settings.configured ?? (credential?.type === "key" ? credential.key : undefined) ?? settings.apiKey
         if (!apiKey) return { connection, value: undefined, poll: false }
-        const baseURL = resolveBaseURL(settings?.baseURL)
+        const baseURL = resolveBaseURL(settings.baseURL)
         if (!baseURL) return { connection, value: undefined, poll: false }
         const allowed = yield* cache
           .get({
@@ -134,7 +139,8 @@ function resolveBaseURL(input: unknown) {
   return trimmed
 }
 
-function configKey(settings: Provider.Settings | undefined) {
-  const apiKey = configuredAPIKey(settings)
-  return `${resolveBaseURL(settings?.baseURL) ?? ""}:${apiKey ? SharedCache.fingerprint(apiKey) : ""}`
+// Every config input that picks the listing's endpoint and key, including whether the config or a plugin set the key.
+function configKey(settings: { readonly baseURL?: unknown; readonly configured?: string; readonly apiKey?: string }) {
+  const fingerprint = (key: string | undefined) => (key ? SharedCache.fingerprint(key) : "")
+  return `${resolveBaseURL(settings.baseURL) ?? ""}:${fingerprint(settings.configured)}:${fingerprint(settings.apiKey)}`
 }

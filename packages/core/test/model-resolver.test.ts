@@ -2,10 +2,11 @@ import { describe, expect } from "bun:test"
 import { AI, ai, type LanguageModel, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { compileRequest } from "@opencode/ai/testing"
-import { ConfigProvider, Effect, Exit, Layer } from "effect"
+import { ConfigProvider, Effect, Exit, Layer, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDKNative } from "@opencode/core/aisdk-native"
+import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
@@ -1083,6 +1084,105 @@ describe("ModelResolver", () => {
 
       expect(headers.authorization).toBe("Bearer stored-secret")
     }),
+  )
+
+  it.effect("authenticates with an apiKey the config sets instead of the integration's connection", () =>
+    withConfigEnv({}, () =>
+      Effect.gen(function* () {
+        // `config` is the key a config document sets for the provider, `provider` the key in the provider's resolved
+        // settings (config or a plugin projects it there), and `model` a model-level override.
+        // Counts connections looked up, which reads stored credentials, and resolved, which refreshes an OAuth login.
+        const connections = { looked: 0, resolved: 0 }
+        const authorization = Effect.fn(function* (keys: { config?: string; provider?: string; model?: string }) {
+          const baseURL = "https://openai.example/v1"
+          const selected = model(Provider.aisdk("@ai-sdk/openai"), {
+            settings: keys.model === undefined ? {} : { apiKey: keys.model },
+            headers: {},
+            body: {},
+          })
+          const provider = Provider.Info.make({
+            ...Provider.Info.empty(selected.providerID),
+            activation: "enabled",
+            package: selected.package ?? "",
+            settings: { baseURL, ...(keys.provider === undefined ? {} : { apiKey: keys.provider }) },
+          })
+          const documents =
+            keys.config === undefined
+              ? []
+              : Option.toArray(
+                  Config.parseInline(
+                    JSON.stringify({ providers: { [selected.providerID]: { settings: { apiKey: keys.config } } } }),
+                  ),
+                )
+          const resolverLayer = ModelResolver.layer.pipe(
+            Layer.provide(Config.testLayer(documents)),
+            Layer.provide(noIdentities),
+            Layer.provide(Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })),
+            Layer.provide(Layer.mock(Model.Service, {})),
+            Layer.provide(
+              Layer.mock(Integration.Service, {
+                revision: () => 0,
+                connection: {
+                  active: () =>
+                    Effect.sync(() => {
+                      connections.looked++
+                      return {
+                        type: "credential" as const,
+                        id: Credential.ID.make("stored"),
+                        label: "Stored",
+                        method: "key" as const,
+                      }
+                    }),
+                  resolve: () =>
+                    Effect.sync(() => {
+                      connections.resolved++
+                      return Credential.Key.make({ type: "key", key: "stored-secret" })
+                    }),
+                  key: () => Effect.die("unused"),
+                  external: () => Effect.die("unused"),
+                  activate: () => Effect.die("unused"),
+                  remove: () => Effect.die("unused"),
+                  status: () => Effect.die("unused"),
+                },
+                oauth: {
+                  connect: () => Effect.die("unused"),
+                  status: () => Effect.die("unused"),
+                  complete: () => Effect.die("unused"),
+                  cancel: () => Effect.die("unused"),
+                },
+                command: {
+                  connect: () => Effect.die("unused"),
+                  status: () => Effect.die("unused"),
+                  cancel: () => Effect.die("unused"),
+                },
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(AISDK.Service, {
+                hook: {
+                  sdk: () => Effect.die("unused"),
+                  language: () => Effect.die("unused"),
+                },
+                model: () => Effect.die("unused"),
+              }),
+            ),
+            Layer.provide(Layer.mock(Npm.Service, {})),
+          )
+          const resolver = yield* ModelResolver.Service.pipe(Effect.provide(resolverLayer))
+          const resolved = yield* resolver.resolveModel(selected)
+          return (yield* sent(resolved.model)).headers.authorization
+        })
+
+        expect(yield* authorization({ config: "configured", provider: "configured" })).toBe("Bearer configured")
+        // The provider plugins turn logins off for the whole provider, so a model that clears the key sends none.
+        expect(yield* authorization({ config: "configured", provider: "configured", model: "" })).toBeUndefined()
+        expect(connections).toEqual({ looked: 0, resolved: 0 })
+        // A key a plugin projects into provider settings, like OpenCode's placeholder, is not configured.
+        expect(yield* authorization({ provider: "public" })).toBe("Bearer stored-secret")
+        expect(yield* authorization({ config: "", provider: "" })).toBe("Bearer stored-secret")
+        expect(connections).toEqual({ looked: 2, resolved: 2 })
+      }),
+    ),
   )
 
   it.effect("lets Azure CLI requests past package auth for the Azure plugin to authorize", () =>
