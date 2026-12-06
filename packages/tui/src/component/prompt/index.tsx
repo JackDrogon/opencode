@@ -49,6 +49,7 @@ import {
   takeDraft,
 } from "./draft-stash"
 import { usePromptRestore } from "../../prompt/restore"
+import { withMediaRefs } from "@opencode/client"
 import { Skill } from "@opencode/schema/skill"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
@@ -406,7 +407,41 @@ export function Prompt(props: PromptProps) {
     ),
   )
 
-  const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
+  // A session's composer recalls what the session sent, as the server stores it: delivered user messages only. The
+  // session route mounts one composer per session.
+  const historySessionID = props.sessionID
+  const history = usePromptHistory(
+    () => ({ ...unwrap(store.prompt), mode: store.mode }),
+    historySessionID === undefined
+      ? undefined
+      : {
+          // Media refs keep stored images as refs, as the transcript reads them.
+          read: async (cursor, limit, signal) => {
+            const page = await withMediaRefs(client.api).message.list(
+              cursor === undefined
+                ? { sessionID: historySessionID, type: "user", limit, order: "desc" }
+                : { sessionID: historySessionID, type: "user", limit, cursor },
+              { signal },
+            )
+            return {
+              data: page.data.filter((message) => message.type === "user"),
+              cursor: page.cursor.next ?? undefined,
+            }
+          },
+          onError: (error) =>
+            toast.show({ title: "Failed to load prompt history", message: errorMessage(error), variant: "error" }),
+          widthMethod: renderer.widthMethod,
+        },
+  )
+  // An Up waiting for older prompts. An edit or cursor move after it gives it up. The editor queues each change event
+  // as a microtask when the change happens, so the Up arms itself in a microtask of its own: events from keys before
+  // the Up run first and don't count, while those from later keys, even in the same batch of input, run after.
+  let waitingUp: { armed: boolean } | undefined
+  function giveUpWaitingUp() {
+    if (!waitingUp?.armed) return
+    waitingUp = undefined
+    history.cancel()
+  }
   let disposed = false
   let pasteQueue = Promise.resolve()
 
@@ -1190,13 +1225,33 @@ export function Prompt(props: PromptProps) {
               return
             }
 
+            // An earlier Up is still waiting for older prompts.
+            if (history.loading()) return
+            const recall = (item: PromptInfo) => {
+              input.setText(item.text)
+              history.show(input.plainText)
+              setStore("prompt", item)
+              setStore("mode", item.mode ?? "normal")
+              restoreExtmarksFromPrompt(item)
+              input.cursorOffset = 0
+            }
             const item = history.move(-1, input.plainText)
+            // This Up waits for a page of the session's prompts, and recalls the prompt it reaches.
+            const loading = history.loading()
+            if (loading) {
+              const waiting = { armed: false }
+              waitingUp = waiting
+              queueMicrotask(() => {
+                waiting.armed = true
+              })
+              void loading.then((recalled) => {
+                if (waitingUp === waiting) waitingUp = undefined
+                if (recalled) recall(recalled)
+              })
+              return
+            }
             if (!item) return false
-            input.setText(item.text)
-            setStore("prompt", item)
-            setStore("mode", item.mode ?? "normal")
-            restoreExtmarksFromPrompt(item)
-            input.cursorOffset = 0
+            recall(item)
           },
         },
       ],
@@ -1217,6 +1272,9 @@ export function Prompt(props: PromptProps) {
           title: "Next prompt history",
           group: "Prompt",
           run() {
+            // Down gives up on an Up still waiting for older prompts, even where it doesn't move the cursor.
+            waitingUp = undefined
+            history.cancel()
             const end = measure(input.plainText)
             if (input.cursorOffset !== end) {
               if (
@@ -1233,6 +1291,7 @@ export function Prompt(props: PromptProps) {
             const item = history.move(1, input.plainText)
             if (!item) return false
             input.setText(item.text)
+            history.show(input.plainText)
             setStore("prompt", item)
             setStore("mode", item.mode ?? "normal")
             restoreExtmarksFromPrompt(item)
@@ -1973,13 +2032,18 @@ export function Prompt(props: PromptProps) {
               maxHeight={maxHeight()}
               cursorStyle={cursorStyle()}
               onContentChange={() => {
+                giveUpWaitingUp()
                 const value = input.plainText
                 setStore("prompt", "text", value)
                 auto()?.onInput(value)
                 syncExtmarksWithPromptParts()
                 setCursorVersion((value) => value + 1)
               }}
-              onCursorChange={() => setCursorVersion((value) => value + 1)}
+              onCursorChange={() => {
+                // Down through a multi-line prompt only moves the cursor.
+                giveUpWaitingUp()
+                setCursorVersion((value) => value + 1)
+              }}
               onKeyDown={(e: { preventDefault(): void }) => {
                 if (disabled()) {
                   e.preventDefault()

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "no
 import { readdir, rm, stat } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { measureEditText, type WidthMethod } from "@opentui/core"
-import { onMount, useContext } from "solid-js"
+import { onCleanup, onMount, useContext } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import type { PromptInput } from "@opencode/schema"
 import type { Types } from "effect"
@@ -11,6 +11,7 @@ import { ClientContext } from "../context/client"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
 import { appendText, readText, writeText } from "../util/persistence"
+import { editableInputToPromptInfo, projectedPromptInput, type ProjectedPrompt } from "./codec"
 import { promptOffsetIndex } from "./display"
 import { keptVideoExtension } from "../component/prompt/local-attachment"
 
@@ -324,28 +325,167 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
 
 export { PromptHistoryProvider }
 
-export function usePromptHistory(currentDraft = emptyPrompt) {
+/** A user message a session's composer can recall. */
+export type SentPrompt = ProjectedPrompt & { readonly id: string }
+
+/** Where a session's composer reads the prompts the session sent. */
+export type SessionPromptSource = {
+  /**
+   * Reads up to `limit` of the session's user messages, newest first: the newest ones, or those past `cursor`.
+   * Returns the cursor past them too.
+   */
+  read: (
+    cursor: string | undefined,
+    limit: number,
+    signal: AbortSignal,
+  ) => Promise<{ data: readonly SentPrompt[]; cursor?: string }>
+  onError: (error: unknown) => void
+  widthMethod: WidthMethod
+}
+
+/** User messages a session reads per page. */
+export const SESSION_HISTORY_PAGE_SIZE = 20
+
+/** The prompts a session recalls from its user messages, oldest first, with a run of identical prompts kept once. */
+export function recallablePrompts(messages: readonly SentPrompt[]): SentPrompt[] {
+  return (
+    messages
+      // A message with neither text nor files leaves nothing to edit or resend.
+      .filter((message) => message.text.trim() || (message.files?.length ?? 0) > 0)
+      // Keeping the newest of a run leaves the older end alone, which is where pages arrive while browsing.
+      .filter((message, index, kept) => !samePrompt(message, kept[index + 1]))
+  )
+}
+
+// The prompts one browse has read, recallable and oldest first. `next` continues past the oldest, `done` means none
+// are left, and `waiting` is the Up waiting for the next page, with the controller that stops its read.
+type SessionPages = {
+  prompts: SentPrompt[]
+  next: string | undefined
+  done: boolean
+  waiting?: { loading: Promise<PromptInfo | undefined>; abort: AbortController }
+}
+
+function samePrompt(message: SentPrompt, next: SentPrompt | undefined) {
+  return (
+    next !== undefined && JSON.stringify(projectedPromptInput(message)) === JSON.stringify(projectedPromptInput(next))
+  )
+}
+
+/**
+ * Up and down history for one composer. Without a session it browses the prompts saved on this machine. In a session
+ * it browses the prompts the session sent, read from `session` a page at a time: an Up that needs a page it hasn't
+ * read returns nothing, and `loading()` gives a promise of the prompt it reaches.
+ */
+export function usePromptHistory(currentDraft = emptyPrompt, session?: SessionPromptSource) {
   const history = useHistoryEntries()
   let index = 0
   let draft: PromptInfo | undefined
+  // The editor's text for the recalled prompt. Input that differs from it is an edit, which stops browsing.
+  let shown: string | undefined
+  // Each browse reads the session from its newest message, so it sees the history the server has now. Pages only add
+  // older messages, so a negative index keeps pointing at the same prompt.
+  let pages: SessionPages | undefined
+  onCleanup(() => pages?.waiting?.abort.abort())
+
   function reset() {
     index = 0
     draft = undefined
+    shown = undefined
+    // Nobody waits on the browse's read any more, so it only holds a connection.
+    pages?.waiting?.abort.abort()
+    pages = undefined
   }
-  return {
-    move(direction: 1 | -1, input: string) {
-      const next = index + direction
-      if (next < -history.entries.length || next > 0) return
-      if (index < 0 && input && history.entries.at(index)?.text !== input) return
-      if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
-      index = next
-      if (next !== 0) {
-        const entry = history.entries.at(next)
-        return entry ? { ...emptyPrompt(), ...structuredClone(unwrap(entry)) } : undefined
-      }
+
+  const available = () => (session ? (pages?.prompts.length ?? 0) : history.entries.length)
+
+  // Reads pages until the browse has another prompt to show, or none are left.
+  async function readOlder(source: SessionPromptSource, current: SessionPages, signal: AbortSignal) {
+    const count = current.prompts.length
+    while (!current.done && !signal.aborted && current.prompts.length === count) {
+      const page = await source.read(current.next, SESSION_HISTORY_PAGE_SIZE, signal)
+      const older = recallablePrompts(page.data.toReversed())
+      // A run of identical prompts across pages keeps its newest prompt, which the browse already has.
+      const last = older.at(-1)
+      if (last && samePrompt(last, current.prompts[0])) older.pop()
+      current.prompts.unshift(...older)
+      current.next = page.cursor
+      current.done = page.cursor === undefined || page.data.length < SESSION_HISTORY_PAGE_SIZE
+    }
+  }
+
+  function entryAt(at: number): PromptInfo | undefined {
+    if (!session) {
+      const entry = history.entries.at(at)
+      return entry && structuredClone(unwrap(entry))
+    }
+    const message = pages?.prompts.at(at)
+    return message && editableInputToPromptInfo(projectedPromptInput(message), session.widthMethod)
+  }
+
+  function step(next: number) {
+    index = next
+    if (next === 0) {
       const restored = draft
-      draft = undefined
+      reset()
       return restored
+    }
+    const recalled = entryAt(next)
+    if (!recalled) return
+    shown = recalled.text
+    return { ...emptyPrompt(), ...recalled }
+  }
+
+  return {
+    move(direction: 1 | -1, input: string): PromptInfo | undefined {
+      const next = index + direction
+      if (next > 0) return
+      if (index < 0 && input && input !== shown) return
+      if (session && index === 0) {
+        pages?.waiting?.abort.abort()
+        pages = { prompts: [], next: undefined, done: false }
+      }
+      if (-next <= available()) {
+        if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
+        return step(next)
+      }
+      const current = pages
+      if (!session || !current || current.done || current.waiting) return
+      if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
+
+      // The Up takes its step once the page arrives, unless it was cancelled or browsing moved on by then.
+      const from = index
+      const abort = new AbortController()
+      const loading = readOlder(session, current, abort.signal)
+        .then(
+          () => (!abort.signal.aborted && index === from && -next <= available() ? step(next) : undefined),
+          (error: unknown) => {
+            if (!abort.signal.aborted) session.onError(error)
+            return undefined
+          },
+        )
+        .finally(() => {
+          if (current.waiting?.abort === abort) current.waiting = undefined
+        })
+      current.waiting = { loading, abort }
+    },
+    /** The prompt an Up reaches once the page it waits for arrives; undefined when no Up is waiting. */
+    loading() {
+      return pages?.waiting?.loading
+    },
+    /** Gives up on an Up that waits for its page, as typing or Down in the editor does. Browsing stays where it is. */
+    cancel() {
+      const current = pages
+      const waiting = current?.waiting
+      if (!current || !waiting) return
+      waiting.abort.abort()
+      current.waiting = undefined
+      // An Up from the draft hasn't moved, so its browse has nothing to keep.
+      if (index === 0) reset()
+    },
+    /** Records the text the editor shows for the recalled prompt, which can differ from it, as in its line endings. */
+    show(text: string) {
+      if (index < 0) shown = text
     },
     reset,
     loaded: history.loaded,
