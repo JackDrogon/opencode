@@ -3,7 +3,9 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
-import { Context, DateTime, Effect } from "effect"
+import { Context, DateTime, Effect, Schema } from "effect"
+import { Document, Event, Info } from "@opencode/schema/config"
+import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Location } from "@opencode/core/location"
@@ -21,12 +23,13 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { drain } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import { languageModel } from "../../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
+const decodeConfig = Schema.decodeUnknownSync(Info)
 
 const addPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
@@ -322,6 +325,93 @@ describe("OpenAIPlugin", () => {
       expect(provider.headers).not.toHaveProperty("originator")
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-4.1"))).enabled).toBe(true)
     }),
+  )
+
+  it.effect("leaves compression off under a ChatGPT login when the catalog gives OpenAI its own endpoint", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+          draft.settings = { baseURL: "https://proxy.example/v1" }
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-browser"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+          metadata: { accountID: "acct_123" },
+        }),
+      })
+      yield* addPlugin()
+
+      // A custom endpoint may not decode zstd, wherever it comes from.
+      expect(required(yield* catalog.get(Provider.ID.openai)).settings?.encoding).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps the ChatGPT login off while config sets an apiKey", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-4.1"), () => {})
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-browser"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+          metadata: { accountID: "acct_123" },
+        }),
+      })
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: decodeConfig({
+            providers: { openai: { settings: { apiKey: "sk-gateway", baseURL: "https://gateway.example/v1" } } },
+          }),
+        }),
+      ])
+      yield* addPlugin()
+
+      const direct = yield* request(Provider.ID.openai, "https://api.openai.com/v1")
+      const provider = required(yield* catalog.get(Provider.ID.openai))
+      expect(provider.settings?.baseURL).toBeUndefined()
+      expect(provider.headers).not.toHaveProperty("chatgpt-account-id")
+      expect(direct.baseURL).toBe("https://api.openai.com/v1")
+      expect(direct.headers).not.toHaveProperty("originator")
+      expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-4.1"))).enabled).toBe(true)
+
+      // Removing the gateway at runtime turns the login back on, with the compression it needs, without restarting
+      // the plugin.
+      yield* config.setEntries([])
+      yield* bus.publish(Event.Updated, {})
+      yield* advance(
+        () => Effect.runSync(catalog.get(Provider.ID.openai))?.settings?.baseURL === "https://chatgpt.com/backend-api/codex",
+      )
+      expect(required(yield* catalog.get(Provider.ID.openai)).settings).toMatchObject({
+        baseURL: "https://chatgpt.com/backend-api/codex",
+        encoding: "zstd",
+      })
+      expect((yield* request(Provider.ID.openai, "https://api.openai.com/v1")).baseURL).toBe(
+        "https://chatgpt.com/backend-api/codex",
+      )
+    }).pipe(Effect.provide(Config.testLayer())),
   )
 
   it.effect("reloads providers on a switch only when the ChatGPT login changes", () =>

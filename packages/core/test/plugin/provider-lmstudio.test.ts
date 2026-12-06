@@ -305,6 +305,62 @@ describe("LMStudioPlugin", () => {
     ),
   )
 
+  it.live("discovers with a configured key over a key saved through /connect", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const requests: Array<string | null> = []
+        return {
+          requests,
+          server: Bun.serve({
+            port: 0,
+            fetch: (request) => {
+              requests.push(request.headers.get("authorization"))
+              return Response.json({
+                models: [
+                  {
+                    type: "llm",
+                    key: "configured-model",
+                    display_name: "Configured",
+                    loaded_instances: [],
+                    max_context_length: 8192,
+                  },
+                ],
+              })
+            },
+          }),
+        }
+      }),
+      ({ requests, server }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const integrations = yield* Integration.Service
+          const modelState = yield* Model.Service
+          const config = yield* Config.Test
+          const providerID = Provider.ID.make("lmstudio")
+          yield* integrations.transform((editor) => {
+            editor.update(Integration.ID.make("lmstudio"), (integration) => {
+              integration.name = "LMStudio"
+            })
+            editor.method.update({ integrationID: Integration.ID.make("lmstudio"), method: { type: "key" } })
+          })
+          yield* credentials.create({
+            integrationID: Integration.ID.make("lmstudio"),
+            value: Credential.Key.make({ type: "key", key: "saved-key" }),
+          })
+          yield* config.setEntries([configuration(`${server.url.origin}/v1`, "configured-key")])
+          yield* addPlugin(server.url.origin)
+          yield* eventually(
+            modelState.get(providerID, Model.ID.make("configured-model")),
+            (model) => model !== undefined,
+          )
+
+          expect(requests).toContain("Bearer configured-key")
+          expect(requests).not.toContain("Bearer saved-key")
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.live("keeps sending the integration's env key after models load", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {

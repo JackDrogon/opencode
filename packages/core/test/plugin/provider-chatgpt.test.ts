@@ -5,8 +5,10 @@ import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { Effect, Schedule } from "effect"
+import { Deferred, Effect, Fiber, Schedule, Schema } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { Document, Info } from "@opencode/schema/config"
+import { Config } from "@opencode/core/config"
 import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
@@ -29,6 +31,7 @@ import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
+const decodeConfig = Schema.decodeUnknownSync(Info)
 
 // The account's live model list is unavailable, so the models.dev list decides.
 const unavailableModels = HttpClient.make((request) =>
@@ -1056,6 +1059,143 @@ describe("ChatGPTPlugin", () => {
       expect(direct.hasHttpHooks).toBe(false)
       expect(provider.headers).not.toHaveProperty("x-openai-chatpass-test")
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-4.1"))).enabled).toBe(true)
+    }),
+  )
+
+  it.effect("keeps the ChatGPT sign-in off while config sets an apiKey", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-4.1"), () => {})
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+        }),
+      })
+      const config = Config.testLayer([
+        new Document({
+          type: "document",
+          info: decodeConfig({ providers: { openai: { settings: { apiKey: "sk-gateway" } } } }),
+        }),
+      ])
+      yield* addPlugin().pipe(Effect.provide(config))
+      yield* addLegacyPlugin().pipe(Effect.provide(config))
+
+      const direct = yield* request(Provider.ID.openai, "https://api.openai.com/v1")
+
+      const provider = required(yield* catalog.get(Provider.ID.openai))
+      expect(provider.settings?.baseURL).toBeUndefined()
+      expect(provider.settings?.transport).toBe("websocket")
+      expect(direct.baseURL).toBe("https://api.openai.com/v1")
+      expect(direct.headers).toEqual({})
+      const model = required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-4.1")))
+      expect(model.enabled).toBe(true)
+      expect(model.settings?.compaction).toBeUndefined()
+
+      // A sign-in would add a login the configured apiKey overrides, so every ChatGPT sign-in is refused.
+      const integrations = yield* Integration.Service
+      for (const method of ["chatgpt-token-sharing", "chatgpt-browser", "chatgpt-headless"]) {
+        const error = yield* integrations.oauth
+          .connect({ integrationID: Integration.ID.make("openai"), methodID: Integration.MethodID.make(method) })
+          .pipe(Effect.flip)
+        expect(error.message).toContain("The config sets an apiKey for openai")
+      }
+    }),
+  )
+
+  it.effect("refuses ChatGPT sign-ins from the moment they are offered while config sets an apiKey", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const integrations = yield* Integration.Service
+      const openai = Integration.ID.make("openai")
+      yield* credentials.create({
+        integrationID: openai,
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+        }),
+      })
+      // Holds each plugin after it offers its sign-ins and before its first load finishes reading credentials.
+      const release = yield* Deferred.make<void>()
+      const held = Credential.Service.of({
+        ...credentials,
+        list: (id) => Deferred.await(release).pipe(Effect.andThen(credentials.list(id))),
+        get: (id) => Deferred.await(release).pipe(Effect.andThen(credentials.get(id))),
+      })
+      const config = Config.testLayer([
+        new Document({
+          type: "document",
+          info: decodeConfig({ providers: { openai: { settings: { apiKey: "sk-gateway" } } } }),
+        }),
+      ])
+      const start = <R>(plugin: Effect.Effect<void, never, R>) =>
+        plugin.pipe(Effect.provideService(Credential.Service, held), Effect.forkChild({ startImmediately: true }))
+      const offered = Effect.fnUntraced(function* (method: string) {
+        for (let step = 0; step < 1_000; step++) {
+          const methods = (yield* integrations.get(openai))?.methods ?? []
+          if (methods.some((item) => "id" in item && item.id === method)) return
+          yield* Effect.yieldNow
+        }
+        return yield* Effect.die(new Error(`${method} was never offered`))
+      })
+      // The token-sharing connection must exist before the legacy plugin loads, so that load holds on reading it.
+      const chatgpt = yield* start(addPlugin().pipe(Effect.provide(config)))
+      yield* offered("chatgpt-token-sharing")
+      const legacy = yield* start(addLegacyPlugin().pipe(Effect.provide(config)))
+      yield* offered("chatgpt-headless")
+
+      for (const method of ["chatgpt-token-sharing", "chatgpt-browser", "chatgpt-headless"]) {
+        const error = yield* integrations.oauth
+          .connect({ integrationID: openai, methodID: Integration.MethodID.make(method) })
+          .pipe(Effect.flip)
+        expect(error.message).toContain("The config sets an apiKey for openai")
+      }
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(chatgpt)
+      yield* Fiber.join(legacy)
+    }),
+  )
+
+  it.effect("leaves compression off for ChatGPT when the catalog gives OpenAI its own endpoint", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+          draft.settings = { baseURL: "https://proxy.example/v1" }
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+        }),
+      })
+      yield* addPlugin()
+
+      const provider = required(yield* catalog.get(Provider.ID.openai))
+      expect(provider.settings?.transport).toBe("http")
+      // A custom endpoint may not decode zstd, wherever it comes from.
+      expect(provider.settings?.encoding).toBeUndefined()
     }),
   )
 

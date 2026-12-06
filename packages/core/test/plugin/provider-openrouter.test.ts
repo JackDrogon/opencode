@@ -14,7 +14,7 @@ import { OpenRouterPlugin } from "@opencode/core/plugin/provider/openrouter"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { withEnv } from "../fixture/env"
-import { drain, trackSleeps } from "../lib/clock"
+import { advance, drain, trackSleeps } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
@@ -216,6 +216,84 @@ describe("OpenRouterPlugin", () => {
           headers: { authorization: "Bearer cfg-key-2" },
         })
         expect(yield* openrouterModelIDs).toEqual(["openai/gpt-5"])
+      }),
+    ),
+  )
+
+  it.effect("lists models with a configured apiKey over a saved key", () =>
+    withEnv({ OPENROUTER_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discovery
+        yield* keyCredential("saved-key")
+        const config = Config.Service.of({
+          ...(yield* Config.Service),
+          entries: () =>
+            Effect.succeed([
+              new Document({
+                type: "document",
+                info: decodeConfig({ providers: { openrouter: { settings: { apiKey: "cfg-key" } } } }),
+              }),
+            ]),
+        })
+        yield* fixture.install.pipe(Effect.provideService(Config.Service, config))
+        yield* advance(() => fixture.remote.requests.length > 0)
+
+        expect(fixture.remote.requests[0]?.headers.authorization).toBe("Bearer cfg-key")
+      }),
+    ),
+  )
+
+  it.effect("lists models with a key a plugin set when there is no other key", () =>
+    withEnv({ OPENROUTER_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discovery
+        yield* fixture.providers.transform((draft) => {
+          draft.update(Provider.ID.openrouter, (provider) => {
+            provider.activation = "enabled"
+            provider.settings = { ...provider.settings, apiKey: "plugin-key" }
+          })
+        })
+        yield* fixture.install
+        yield* advance(() => fixture.remote.requests.length > 0)
+
+        expect(fixture.remote.requests[0]?.headers.authorization).toBe("Bearer plugin-key")
+      }),
+    ),
+  )
+
+  it.effect("lists models again when the config sets the key a plugin had set", () =>
+    withEnv({ OPENROUTER_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const fixture = yield* discovery
+        const bus = yield* Bus.Service
+        yield* keyCredential("saved-key")
+        yield* fixture.providers.transform((draft) => {
+          draft.update(Provider.ID.openrouter, (provider) => {
+            provider.settings = { ...provider.settings, apiKey: "plugin-key" }
+          })
+        })
+        const entries = { list: [] as Document[] }
+        const config = Config.Service.of({
+          ...(yield* Config.Service),
+          entries: () => Effect.sync(() => entries.list),
+        })
+        yield* fixture.install.pipe(Effect.provideService(Config.Service, config))
+        yield* advance(() => fixture.remote.requests.length > 0)
+        // The saved key wins over one a plugin set.
+        expect(fixture.remote.requests[0]?.headers.authorization).toBe("Bearer saved-key")
+
+        // The same key, now set by the config, wins over the saved one.
+        entries.list = [
+          new Document({
+            type: "document",
+            info: decodeConfig({ providers: { openrouter: { settings: { apiKey: "plugin-key" } } } }),
+          }),
+        ]
+        yield* bus.publish(Event.Updated, {})
+        // Bounded on purpose: advancing until a second request arrives would reach the poll, which lists again anyway.
+        yield* drain
+
+        expect(fixture.remote.requests[1]?.headers.authorization).toBe("Bearer plugin-key")
       }),
     ),
   )
