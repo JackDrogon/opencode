@@ -117,7 +117,7 @@ import {
   type PartRef,
   type SessionRow,
 } from "./rows"
-import { switchLabel } from "../../util/model"
+import { displayName, switchLabel, withVariant } from "../../util/model"
 import { findMessageBoundary, messageNavigationSlack } from "./message-navigation"
 import { stringWidth } from "../../util/string-width"
 import { useArgs } from "../../context/args"
@@ -1526,7 +1526,7 @@ export function Session(props: {
           const sessionData = session()
           if (!sessionData) return
           const transcript = await client.api.experimental.session.export({ sessionID: sessionData.id })
-          const content = formatSessionTranscript(transcript.info, transcript.messages, true)
+          const content = formatSessionTranscript(transcript.info, transcript.messages, models(), true)
           await clipboard.write(content)
           toast.show({ message: "Session transcript copied to clipboard!", variant: "success" })
         } catch {
@@ -1557,7 +1557,7 @@ export function Session(props: {
           })
           const content =
             options.format === "markdown"
-              ? formatSessionTranscript(transcript.info, transcript.messages, options.thinking, options.tools)
+              ? formatSessionTranscript(transcript.info, transcript.messages, models(), options.thinking, options.tools)
               : JSON.stringify(transcript, null, 2) + EOL
 
           if (options.action === "copy") {
@@ -2268,13 +2268,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const data = useData()
   const local = useLocal()
   const theme = useTheme()
-  const model = createMemo(
-    () =>
-      ctx
-        .models()
-        .find((model) => model.providerID === props.message.model.providerID && model.id === props.message.model.id)
-        ?.name ?? `${props.message.model.providerID}/${props.message.model.id}`,
-  )
+  const model = createMemo(() => displayName(props.message.model, ctx.models()))
   const messages = createMemo(() => data.session.message.list(ctx.sessionID))
   const turn = () => ({ index: ctx.messageIndex(props.message.id), legacy: ctx.legacyTurns() })
   const duration = createMemo(() => SessionTurn.duration(messages(), props.message, turn()))
@@ -3631,7 +3625,7 @@ export function subagentModelLabel(
   const providerID = separator === -1 ? "" : reference.slice(0, separator)
   const modelID = separator === -1 ? reference : reference.slice(separator + 1)
   const name = models?.find((item) => item.providerID === providerID && item.id === modelID)?.name
-  return `${name ?? reference}${variant ? ` (${variant})` : ""}`
+  return withVariant(name ?? reference, variant)
 }
 
 export { executeCallSummary }
@@ -3981,9 +3975,10 @@ function recordValue(value: unknown): Record<string, unknown> | undefined {
   return isRecord(value) ? value : undefined
 }
 
-function formatSessionTranscript(
+export function formatSessionTranscript(
   session: SessionInfo,
   messages: SessionMessageInfo[],
+  models: readonly Pick<ModelInfo, "providerID" | "id" | "name">[],
   thinking: boolean,
   tools = true,
 ) {
@@ -4008,7 +4003,9 @@ function formatSessionTranscript(
       return [`**Tool: ${item.name}**\n\n**Input:**\n\`\`\`json\n${input}\n\`\`\`\n\n${output}`]
     })
     if (content.length === 0) return []
-    return [`## Assistant\n\n${content.join("\n\n")}`]
+    return [
+      `## Assistant (${Locale.titlecase(message.agent)} · ${displayName(message.model, models)})\n\n${content.join("\n\n")}`,
+    ]
   })
   return `# ${withTimestampedFallback(session)}\n\n**Session ID:** ${session.id}\n**Created:** ${new Date(session.time.created).toLocaleString()}\n**Updated:** ${new Date(session.time.updated).toLocaleString()}\n\n---\n\n${body.join("\n\n---\n\n")}\n`
 }

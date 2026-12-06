@@ -235,6 +235,8 @@ describe("TUI inline tool wrapping", () => {
     expect(subagentModelLabel(undefined, models)).toBeUndefined()
     expect(subagentModelLabel("anthropic/claude-opus-4-1", models)).toBe("Claude Opus 4.1")
     expect(subagentModelLabel("anthropic/claude-opus-4-1#max", models)).toBe("Claude Opus 4.1 (max)")
+    // Like the reply footer, the default variant adds nothing.
+    expect(subagentModelLabel("anthropic/claude-opus-4-1#default", models)).toBe("Claude Opus 4.1")
     expect(subagentModelLabel("custom/reviewer", models)).toBe("custom/reviewer")
   })
 
