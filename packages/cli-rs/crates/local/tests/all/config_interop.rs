@@ -206,7 +206,7 @@ fn decode_and_resolve_match_typescript() {
         {"diffs": {"source": "head"}},
         {"terminal": {"title": false, "copy": "select", "copy_on_select": true}},
         {"prompt": {"editor": true, "paste": "full", "image_preview": false, "hints": false}},
-        {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept"}},
+        {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "timestamps": true, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept"}},
         {"session": {"verbosity": "max"}},
         {"tabs": {"mode": "off", "enabled": true, "scope": "global", "layout": "vertical", "indicators": "numbers"}},
         {"tabs": {"enabled": false}},
@@ -239,6 +239,7 @@ fn decode_and_resolve_match_typescript() {
         session.new_location = Some(r.new_location);
         session.permissions = Some(r.permissions);
         session.tps = Some(r.tps);
+        session.timestamps = Some(r.timestamps);
         let tabs = r.info.tabs.clone().unwrap_or_default();
         let mut tabs_value = serde_json::to_value(&tabs).unwrap();
         for (key, item) in [

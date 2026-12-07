@@ -21,7 +21,7 @@ export function DialogTimeline(props: { sessionID: string; onMove: (messageID: s
       result.push({
         title: message.text.replace(/\n/g, " "),
         value: message.id,
-        footer: Locale.time(message.time.created),
+        footer: Locale.timestamp(message.time.created),
         onSelect: (dialog) => {
           dialog.replace(() => <DialogMessage messageID={message.id} sessionID={props.sessionID} />)
         },

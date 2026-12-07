@@ -67,7 +67,7 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
       .map((message) => ({
         title: message.text.replace(/\n/g, " "),
         value: message.id,
-        footer: Locale.time(message.time.created),
+        footer: Locale.timestamp(message.time.created),
         onSelect: () => fork(message.id),
       })),
   ])

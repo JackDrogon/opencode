@@ -4,7 +4,7 @@ use opencode_api::generated::{SessionForkInput, SessionMessageGetInput, SessionM
 use opencode_ui::dialog::{DIALOG_LIST_INSET, layout_with};
 use opencode_ui::motion::Spinner;
 
-use crate::dialogs::timeline::{time, with_prompts};
+use crate::dialogs::timeline::{timestamp, with_prompts};
 use crate::prelude::*;
 
 pub type OnMove = Rc<dyn Fn(&Tui, Option<String>)>;
@@ -23,7 +23,7 @@ pub fn show(tui: &Tui, session: SessionID, message: Option<String>, on_move: OnM
         };
         let options: Vec<_> = std::iter::once(SelectOption::new("Full session", None).on_select(pick(None)))
             .chain(prompts.into_iter().rev().map(|(id, title, created)| {
-                SelectOption::new(title, Some(id.clone())).footer(time(created)).on_select(pick(Some(id)))
+                SelectOption::new(title, Some(id.clone())).footer(timestamp(created)).on_select(pick(Some(id)))
             }))
             .collect();
         tui.dialogs.replace(

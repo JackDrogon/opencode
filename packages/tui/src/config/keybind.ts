@@ -119,6 +119,7 @@ export const Definitions = {
   "session.tab.close": keybind("<leader>w", "Close current session tab"),
   "session.tab.reopen": keybind("ctrl+shift+t", "Reopen last closed session tab"),
   "session.timeline": keybind("<leader>g", "Show session timeline"),
+  "session.toggle.timestamps": keybind("none", "Toggle transcript timestamps"),
   "session.find": keybind("<leader>f,super+f", "Find in session"),
   "session.media.view": keybind("<leader>i", "View session media"),
   "session.fork": keybind("none", "Fork session from message"),

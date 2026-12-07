@@ -23,6 +23,7 @@ import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
 import { useInlineMath } from "../../ui/inline-math"
 import { useFindHighlight } from "./find-view"
+import { ActivityTimestamp, reasoningEndTime } from "./activity-timestamp"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -60,14 +61,13 @@ export function ReasoningPart(props: {
   const [expanded, setExpanded] = createSignal(false)
 
   const content = createMemo(() => reasoningContent(props.part))
-  const isDone = createMemo(
-    () => props.part.time?.completed !== undefined || props.message.time.completed !== undefined,
-  )
+  const end = createMemo(() => reasoningEndTime(props.part, props.message))
+  const isDone = () => end() !== undefined
   const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
   const duration = createMemo(() => {
-    const end = props.part.time?.completed ?? props.message.time.completed
+    const finished = end()
     const start = props.part.time?.created ?? props.message.time.created
-    return end === undefined ? 0 : Math.max(0, end - start)
+    return finished === undefined ? 0 : Math.max(0, finished - start)
   })
   const summary = createMemo(() => reasoningSummary(content()))
   const toggle = () => {
@@ -106,6 +106,7 @@ export function ReasoningPart(props: {
             </box>
           </box>
         </Show>
+        <ActivityTimestamp time={ctx.config.session.timestamps ? end() : undefined} />
       </box>
     </Show>
   )
