@@ -4,9 +4,11 @@ import { useTheme } from "../context/theme"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { useRoute } from "../context/route"
 import { useLocal } from "../context/local"
+import { useData } from "../context/data"
 import { useClipboard } from "../context/clipboard"
 import { useToast } from "../ui/toast"
 import { describeOS, describeTerminal } from "../util/system"
+import { withVariant } from "../util/model"
 import { useTuiApp } from "../context/runtime"
 import { useNewDesigns } from "../config"
 
@@ -15,6 +17,7 @@ export function DialogDebug() {
   const dialog = useDialog()
   const route = useRoute()
   const local = useLocal()
+  const data = useData()
   const clipboard = useClipboard()
   const toast = useToast()
   const app = useTuiApp()
@@ -24,20 +27,23 @@ export function DialogDebug() {
   dialog.setSize("large")
 
   const entries = createMemo(() => {
-    const model = local.model.current()
+    const model = local.model.selection()
+    const sessionID = route.data.type === "session" ? route.data.sessionID : undefined
     return [
       { label: "Version", value: `${app.version} (${app.channel})` },
       { label: "Date", value: new Date().toISOString() },
       { label: "OS", value: describeOS() },
       { label: "Terminal", value: describeTerminal() },
-      { label: "Session ID", value: route.data.type === "session" ? route.data.sessionID : "n/a" },
-      { label: "Model", value: model ? `${model.providerID}/${model.modelID}` : "n/a" },
+      { label: "Session ID", value: sessionID ?? "n/a" },
+      { label: "Title", value: (sessionID && data.session.get(sessionID)?.title) || "n/a" },
+      { label: "Model", value: model ? withVariant(`${model.providerID}/${model.modelID}`, model.variant) : "n/a" },
     ]
   })
 
   const copy = () => {
+    // One line per entry: a value's own line breaks, as in a renamed title, would read as further entries.
     const text = entries()
-      .map((entry) => `${entry.label}: ${entry.value}`)
+      .map((entry) => `${entry.label}: ${entry.value.replace(/\r\n|[\r\n\u2028\u2029]/g, "\\n")}`)
       .join("\n")
     void clipboard
       .write(text)

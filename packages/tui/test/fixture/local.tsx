@@ -5,6 +5,7 @@ import path from "node:path"
 import { ConfigProvider } from "../../src/config"
 import { ArgsProvider, type Args } from "../../src/context/args"
 import { ClientProvider } from "../../src/context/client"
+import type { ClipboardService } from "../../src/context/clipboard"
 import { DataProvider, useData } from "../../src/context/data"
 import { LocalProvider, useLocal } from "../../src/context/local"
 import { Keymap } from "../../src/context/keymap"
@@ -31,6 +32,7 @@ export async function renderLocal(
     config?: Parameters<typeof createTuiResolvedConfig>[0]
     fetch?: FetchHandler
     clock?: Clock
+    clipboard?: ClipboardService
   } = {},
 ) {
   const temporary = await tmpdir()
@@ -62,7 +64,7 @@ export async function renderLocal(
 
   const setup = await testRender(
     () => (
-      <TestTuiContexts paths={{ state: temporary.path }}>
+      <TestTuiContexts paths={{ state: temporary.path }} clipboard={input.clipboard}>
         <ArgsProvider {...input.args}>
           <ConfigProvider config={createTuiResolvedConfig(input.config)}>
             <Keymap.Provider>
