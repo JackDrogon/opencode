@@ -11,12 +11,13 @@ import { ThemeProvider } from "../../../src/context/theme"
 import { SessionGroupView } from "../../../src/routes/session/group-view"
 import { createTimelineAnchors, groupID, type AnchorTarget } from "../../../src/routes/session/anchors"
 import { context } from "../../../src/routes/session/render-context"
-import type { SessionEntry, SessionGroup } from "../../../src/routes/session/grouping/session"
+import type { PartRef, SessionEntry, SessionGroup } from "../../../src/routes/session/grouping/session"
 import { reduceSessionRows } from "../../../src/routes/session/rows"
 import { emptyThemeSource } from "../../fixture/fixture"
 import { descendants } from "../../fixture/media"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { Locale } from "../../../src/util/locale"
 
 test("retains nested expansion state and registers exact headers and parts", async () => {
   addDefaultParsers(parsers.parsers)
@@ -366,6 +367,239 @@ test("each tool's media shows once, in its group's strip or under the tool, howe
     { numRuns: 20 },
   )
 })
+
+test("a collapsed thought group shows its last end, and expanded each thought its own", async () => {
+  const config = createTuiResolvedConfig({ animations: false, session: { timestamps: true } })
+  const anchors = createTimelineAnchors()
+  const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
+  const first = new Date(2024, 4, 17, 9, 30, 5).getTime()
+  const second = new Date(2024, 4, 17, 9, 30, 9).getTime()
+  const message: SessionMessageAssistant = {
+    id: "a",
+    type: "assistant",
+    agent: "build",
+    model: { providerID: "fixture", id: "fixture" },
+    time: { created: first - 1000, completed: second + 1000 },
+    content: [
+      { type: "reasoning", text: "First thought", time: { created: first - 500, completed: first } },
+      { type: "reasoning", text: "Second thought", time: { created: second - 500, completed: second } },
+    ],
+  }
+  const row: SessionGroup = {
+    type: "group",
+    kind: "reasoning",
+    size: 2,
+    completed: true,
+    children: [0, 1].map((index) => ({
+      type: "entry" as const,
+      size: 1,
+      entry: { type: "part" as const, ref: { messageID: "a", partID: `reasoning:${index}` } },
+    })),
+  }
+  const app = await mount({
+    row,
+    anchors,
+    config,
+    expanded: (id) => expanded[id],
+    setExpanded: (id, value) => setExpanded(id, value),
+    message: () => message,
+    entry: () => <text>unused</text>,
+  })
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("Thought"))
+    expect(stamps(app.captureCharFrame())).toEqual([Locale.timestamp(second)])
+    setExpanded(groupID(row, 0)!, true)
+    await app.waitForFrame((frame) => stamps(frame).length === 2)
+    expect(stamps(app.captureCharFrame())).toEqual([Locale.timestamp(first), Locale.timestamp(second)])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a collapsed group shows no end while a member runs, then its latest end, not its last listed", async () => {
+  const config = createTuiResolvedConfig({ animations: false, session: { timestamps: true } })
+  const latest = new Date(2024, 4, 17, 9, 30, 5).getTime()
+  const [message, setMessage] = createStore<SessionMessageAssistant>({
+    id: "a",
+    type: "assistant",
+    agent: "build",
+    model: { providerID: "fixture", id: "fixture" },
+    time: { created: 0 },
+    content: [readPart("one", latest), readPart("two")],
+  })
+  const app = await mount({
+    row: readGroup([]),
+    anchors: createTimelineAnchors(),
+    config,
+    expanded: () => false,
+    setExpanded: () => {},
+    message: () => message,
+    entry: () => <text>unused</text>,
+  })
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("2 reads"))
+    expect(stamps(app.captureCharFrame())).toEqual([])
+    // The parallel read listed second ends first.
+    setMessage("content", 1, reconcile(readPart("two", new Date(2024, 4, 17, 9, 30, 3).getTime())))
+    await app.waitForFrame((frame) => stamps(frame).length === 1)
+    expect(stamps(app.captureCharFrame())).toEqual([Locale.timestamp(latest)])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a permission-blocked tool shown below a group doesn't hold back the group's end", async () => {
+  const config = createTuiResolvedConfig({ animations: false, session: { timestamps: true } })
+  const end = new Date(2024, 4, 17, 9, 30, 5).getTime()
+  const message: SessionMessageAssistant = {
+    id: "a",
+    type: "assistant",
+    agent: "build",
+    model: { providerID: "fixture", id: "fixture" },
+    time: { created: 0 },
+    content: [readPart("one", end), readPart("two")],
+  }
+  const app = await mount({
+    row: readGroup([{ messageID: "a", partID: "two" }]),
+    anchors: createTimelineAnchors(),
+    config,
+    expanded: () => false,
+    setExpanded: () => {},
+    message: () => message,
+    entry: (entry) => <text>{entry.type === "part" ? `Waiting ${entry.ref.partID}` : ""}</text>,
+  })
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("1 read") && frame.includes("Waiting two"))
+    expect(stamps(app.captureCharFrame())).toEqual([Locale.timestamp(end)])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a collapsed thought without an end of its own shows when its reply ended", async () => {
+  const config = createTuiResolvedConfig({ animations: false, session: { timestamps: true } })
+  const end = new Date(2024, 4, 17, 9, 30, 9).getTime()
+  const message: SessionMessageAssistant = {
+    id: "a",
+    type: "assistant",
+    agent: "build",
+    model: { providerID: "fixture", id: "fixture" },
+    time: { created: end - 2000, completed: end },
+    content: [{ type: "reasoning", text: "Imported thought", time: { created: end - 1000 } }],
+  }
+  const app = await mount({
+    // An imported turn whose thought never closed and nothing follows, so the layout keeps the group open.
+    row: {
+      type: "group",
+      kind: "reasoning",
+      size: 1,
+      completed: false,
+      children: [{ type: "entry", size: 1, entry: { type: "part", ref: { messageID: "a", partID: "reasoning:0" } } }],
+    },
+    anchors: createTimelineAnchors(),
+    config,
+    expanded: () => false,
+    setExpanded: () => {},
+    message: () => message,
+    entry: () => <text>unused</text>,
+  })
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => stamps(frame).length === 1)
+    expect(stamps(app.captureCharFrame())).toEqual([Locale.timestamp(end)])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test.each(["reasoning", "activity"] as const)(
+  "a collapsed %s group waits for redacted-only reasoning and counts its end",
+  async (kind) => {
+    const config = createTuiResolvedConfig({ animations: false, session: { timestamps: true } })
+    const visible = new Date(2024, 4, 17, 9, 30, 5).getTime()
+    const redacted = new Date(2024, 4, 17, 9, 30, 9).getTime()
+    // The redacted thought is still streaming: nothing in it renders, but the group hasn't ended.
+    const [message, setMessage] = createStore<SessionMessageAssistant>({
+      id: "a",
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "fixture", id: "fixture" },
+      time: { created: visible - 1000 },
+      content: [
+        { type: "reasoning", text: "Visible thought", time: { created: visible - 500, completed: visible } },
+        { type: "reasoning", text: "[REDACTED]", time: { created: redacted - 500 } },
+      ],
+    })
+    const children = [0, 1].map((index) => ({
+      type: "entry" as const,
+      size: 1 as const,
+      entry: { type: "part" as const, ref: { messageID: "a", partID: `reasoning:${index}` } },
+    }))
+    const app = await mount({
+      row:
+        kind === "reasoning"
+          ? { type: "group", kind, size: 2, completed: true, children }
+          : { type: "group", kind, size: 2, completed: true, pending: [], children },
+      anchors: createTimelineAnchors(),
+      config,
+      expanded: () => false,
+      setExpanded: () => {},
+      message: () => message,
+      entry: () => <text>unused</text>,
+    })
+    try {
+      app.renderer.start()
+      await app.waitForFrame((frame) => frame.includes("thought") || frame.includes("Thought"))
+      expect(stamps(app.captureCharFrame())).toEqual([])
+      setMessage(
+        "content",
+        1,
+        reconcile({ type: "reasoning", text: "[REDACTED]", time: { created: redacted - 500, completed: redacted } }),
+      )
+      await app.waitForFrame((frame) => stamps(frame).length === 1)
+      expect(stamps(app.captureCharFrame())).toEqual([Locale.timestamp(redacted)])
+    } finally {
+      app.renderer.destroy()
+    }
+  },
+)
+
+function readPart(id: string, completed?: number): SessionMessageAssistant["content"][number] {
+  return {
+    type: "tool",
+    id,
+    name: "read",
+    time: { created: 0, completed },
+    state:
+      completed === undefined
+        ? { status: "running", input: { path: id }, metadata: {} }
+        : { status: "completed", input: { path: id }, content: [{ type: "text", text: id }], metadata: {} },
+  }
+}
+
+/** A closed exploration group of the reads "one" and "two". */
+function readGroup(pending: PartRef[]): SessionGroup {
+  return {
+    type: "group",
+    kind: "exploration",
+    size: 2,
+    completed: true,
+    pending,
+    children: ["one", "two"].map((partID) => ({
+      type: "entry" as const,
+      size: 1,
+      entry: { type: "part" as const, ref: { messageID: "a", partID } },
+    })),
+  }
+}
+
+/** The timestamp rows from top to bottom. */
+function stamps(frame: string) {
+  return frame.split("\n").flatMap((line) => line.match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/g) ?? [])
+}
 
 function mount(input: {
   row: SessionGroup

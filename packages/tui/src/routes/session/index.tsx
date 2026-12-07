@@ -148,6 +148,7 @@ import { containsAnchor, createTimelineAnchors, groupID } from "./anchors"
 import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
 import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } from "./find"
 import { FindBar, FindText, useFindHighlight } from "./find-view"
+import { ActivityTimestamp, finalAnswerEnd, toolEndTime } from "./activity-timestamp"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
@@ -1254,6 +1255,21 @@ export function Session(props: {
       },
     },
     {
+      title: configState.data.session.timestamps ? "Hide timestamps" : "Show timestamps",
+      id: "session.toggle.timestamps",
+      group: "Session",
+      slash: { name: "timestamps" },
+      run: () => {
+        void configState
+          .update((draft) => {
+            // Flip the latest config draft, not the last rendered value, which another client may have outdated.
+            draft.session = { ...draft.session, timestamps: !(draft.session?.timestamps ?? false) }
+          })
+          .catch(toast.error)
+        dialog.clear()
+      },
+    },
+    {
       title: "Find in session",
       id: "session.find",
       group: "Session",
@@ -2293,6 +2309,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
         </Switch>
       </Show>
       <AssistantRetry retry={props.message.retry} />
+      <ActivityTimestamp time={config.data.session.timestamps ? finalAnswerEnd(props.message) : undefined} />
       <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
         <text>
           <span style={{ fg: props.message.error ? theme.text.muted : local.agent.color(props.message.agent) }}>
@@ -2695,6 +2712,9 @@ function UserMessage(props: { message: SessionMessageUser }) {
             part={{ messageID: props.message.id, partID: "message", text: props.message.text }}
             fg={theme.text.base}
           />
+          <Show when={ctx.config.session.timestamps && !delivery()}>
+            <ActivityTimestamp time={props.message.time.created} />
+          </Show>
           <Show when={skills().length}>
             <box flexDirection="row" paddingTop={1} gap={1} flexWrap="wrap">
               <For each={skills()}>
@@ -2839,6 +2859,7 @@ function AssistantRetry(props: { retry: SessionMessageAssistant["retry"] }) {
 // Pending messages moved to individual tool pending functions
 
 function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string; images?: boolean }) {
+  const ctx = use()
   const display = createMemo(() => toolDisplay(props.part.name))
 
   const toolprops = {
@@ -2913,6 +2934,7 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
   )
   return [
     content,
+    <ActivityTimestamp time={ctx.config.session.timestamps ? toolEndTime(props.part) : undefined} />,
     <Show when={props.images !== false}>
       <ToolImages tools={[{ messageID: props.messageID, part: props.part }]} />
     </Show>,

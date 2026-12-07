@@ -16,6 +16,15 @@ export function datetime(input: number): string {
   return `${localTime} · ${localDate}`
 }
 
+/** Local time as zero-padded 24-hour `YYYY-MM-DD HH:mm:ss`, the same in every locale. */
+export function timestamp(input: number): string {
+  const date = new Date(input)
+  const pad = (value: number) => value.toString().padStart(2, "0")
+  const localDate = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const localTime = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  return `${localDate} ${localTime}`
+}
+
 export function number(num: number): string {
   // 999950+ would round to "1000.0K"
   if (num >= 999950) {

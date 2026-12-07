@@ -82,6 +82,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "session.tab.close", default: "\"<leader>w\"", description: "Close current session tab" },
     Definition { name: "session.tab.reopen", default: "\"ctrl+shift+t\"", description: "Reopen last closed session tab" },
     Definition { name: "session.timeline", default: "\"<leader>g\"", description: "Show session timeline" },
+    Definition { name: "session.toggle.timestamps", default: "\"none\"", description: "Toggle transcript timestamps" },
     Definition { name: "session.find", default: "\"<leader>f,super+f\"", description: "Find in session" },
     Definition { name: "session.media.view", default: "\"<leader>i\"", description: "View session media" },
     Definition { name: "session.fork", default: "\"none\"", description: "Fork session from message" },

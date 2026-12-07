@@ -74,6 +74,7 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "session.tab.close",
     "session.tab.reopen",
     "session.timeline",
+    "session.toggle.timestamps",
     "session.find",
     "session.media.view",
     "session.fork",

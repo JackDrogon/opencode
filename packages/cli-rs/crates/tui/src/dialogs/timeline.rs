@@ -25,20 +25,17 @@ pub(crate) type Prompt = (String, String, f64);
 pub fn show(tui: &Tui, session: SessionID, on_move: OnMove) {
     let weak = tui.weak();
     with_prompts(tui, &session.clone(), move |tui, prompts| {
-        let options: Vec<_> = prompts
-            .into_iter()
-            .rev()
-            .map(|(id, title, created)| {
-                let (session, on_move) = (session.clone(), on_move.clone());
-                SelectOption::new(title, id.clone()).footer(time(created)).on_select(bind!(tui, |tui, _| open(
-                    &tui,
-                    session.clone(),
-                    id.clone(),
-                    on_move.clone(),
-                    false
-                )))
-            })
-            .collect();
+        let options: Vec<_> =
+            prompts
+                .into_iter()
+                .rev()
+                .map(|(id, title, created)| {
+                    let (session, on_move) = (session.clone(), on_move.clone());
+                    SelectOption::new(title, id.clone())
+                        .footer(timestamp(created))
+                        .on_select(bind!(tui, |tui, _| open(&tui, session.clone(), id.clone(), on_move.clone(), false)))
+                })
+                .collect();
         // The page of a prompt still loading when the Timeline closes moves nothing.
         let (data, closed) = (tui.data.clone(), session.clone());
         let on_close: Box<dyn FnOnce()> = Box::new(move || data.message_window_cancel(&closed));
@@ -152,4 +149,12 @@ pub(crate) fn prompts(messages: &[SessionMessageInfo]) -> Vec<Prompt> {
 /// before AM/PM.
 pub(crate) fn time(created: f64) -> String {
     Zone::Local.at(created as i64).map(|date| date.short_time()).unwrap_or_default()
+}
+
+/// `Locale.timestamp`: local `%Y-%m-%d %H:%M:%S`, the same in every locale.
+pub(crate) fn timestamp(created: f64) -> String {
+    Zone::Local
+        .at(created as i64)
+        .map(|date| format!("{} {:02}:{:02}:{:02}", date.date, date.hour, date.minute, date.second))
+        .unwrap_or_default()
 }
