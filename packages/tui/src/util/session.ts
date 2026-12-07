@@ -60,6 +60,16 @@ export function contextUsage(
   }
 }
 
+/**
+ * Queued prompts keep their original IDs when delivered later in the transcript.
+ * Only fall back to ID order if the boundary isn't loaded.
+ */
+export function beforeRevert<T extends { id: string }>(messages: T[], boundary: string | undefined) {
+  if (!boundary) return messages
+  const cut = messages.findIndex((message) => message.id === boundary)
+  return cut === -1 ? messages.filter((message) => message.id < boundary) : messages.slice(0, cut)
+}
+
 export function formatContextUsage(tokens: number, percent?: number) {
   const value = Locale.number(tokens)
   return percent === undefined ? value : `${value} (${percent}%)`

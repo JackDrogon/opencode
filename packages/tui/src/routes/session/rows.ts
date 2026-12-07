@@ -22,6 +22,7 @@ import {
   defaultVerbosity,
 } from "./grouping/session"
 import { groupID } from "./anchors"
+import { beforeRevert } from "../../util/session"
 export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
 
 /**
@@ -66,15 +67,7 @@ export function createSessionRows(
     )
     const visible = queued.size === 0 ? messages : messages.filter((message) => !queued.has(message.id))
     const boundary = revertBoundary()
-    // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to the end
-    // on delivery, so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
-    const cut = boundary ? visible.findIndex((message) => message.id === boundary) : -1
-    const rows = reduceSessionRows(
-      !boundary ? visible : cut === -1 ? visible.filter((message) => message.id < boundary) : visible.slice(0, cut),
-      inputs,
-      turnTokens(),
-      verbosity(),
-    )
+    const rows = reduceSessionRows(beforeRevert(visible, boundary), inputs, turnTokens(), verbosity())
     partitionPending(rows, pendingPermissions())
     const position = rows.findIndex((row) => row.type === "message" && inputs.has(row.messageID))
     rows.splice(

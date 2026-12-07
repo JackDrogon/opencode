@@ -381,6 +381,53 @@ test("refreshes resources into reactive getters", async () => {
   }
 })
 
+test("tracks whether a transcript was read in a reactive getter", async () => {
+  const calls = createFetch((url) => {
+    if (url.pathname === "/api/session/ses_test/message")
+      return json({ data: [{ id: "msg_first", type: "user", text: "First", time: { created: 1 } }], cursor: {} })
+    if (url.pathname === "/api/session/ses_empty/message") return json({ data: [], cursor: {} })
+    if (url.pathname === "/api/session/ses_failed/message") return json({ error: "boom" }, { status: 500 })
+    return undefined
+  }, createEventStream())
+  let data!: ReturnType<typeof useData>
+
+  function Probe() {
+    data = useData()
+    return <text>{data.session.message.anchored("ses_test") ? "anchored" : "not read"}</text>
+  }
+
+  const app = await testRender(() => (
+    <TestTuiContexts>
+      <ClientProvider api={createApi(calls.fetch)}>
+        <ProjectProvider>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ProjectProvider>
+      </ClientProvider>
+    </TestTuiContexts>
+  ))
+
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("not read")
+    await data.session.message.sync("ses_test")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("anchored")
+    data.session.evict("ses_test")
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("not read")
+
+    // An empty page is a read; a read that fails is none.
+    await data.session.message.sync("ses_empty")
+    expect(data.session.message.anchored("ses_empty")).toBe(true)
+    await expect(data.session.message.sync("ses_failed")).rejects.toThrow()
+    expect(data.session.message.anchored("ses_failed")).toBe(false)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("applies absolute usage events to session info", async () => {
   const events = createEventStream()
   const sessionID = "ses_usage_refresh"
