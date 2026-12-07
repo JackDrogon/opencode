@@ -54,6 +54,7 @@ pub const EXPORT_MARKDOWN: u16 = 222;
 pub const SESSION_CD: u16 = 225;
 pub const FILE_OPEN: u16 = 230;
 pub const COPY_SESSION: u16 = 240;
+pub const SESSION_DEBUG_INFO: u16 = 242;
 pub const SESSION_ARCHIVE: u16 = 245;
 pub const SESSION_UNARCHIVE: u16 = 247;
 pub const SESSION_DELETE: u16 = 250;

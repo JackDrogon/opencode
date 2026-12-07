@@ -552,6 +552,7 @@
   "rune.session.chip.subagentOf": "Subagent of “{{parent}}”",
   "rune.session.copyMarkdown": "Copy session as Markdown",
   "rune.session.copyMarkdown.failed": "Failed to copy session transcript",
+  "rune.session.debugInfo": "Session debug info",
   "rune.session.exportJson": "JSON",
   "rune.session.exportMarkdown": "Markdown",
   "rune.session.forkedFrom": "Forked from {{title}}",

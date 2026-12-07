@@ -10,6 +10,7 @@
 // `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+mod debug_info;
 mod delete_tabs;
 mod split;
 mod transcript;
@@ -459,6 +460,7 @@ impl Feature<App> for SessionMenuFeature {
         builder.register_slot(&split::SESSION_MENU_SPLIT);
         builder.register_slot(&MENUS);
         builder.register_slot(&DELETED_TABS);
+        debug_info::register(builder);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "rename",

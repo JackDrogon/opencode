@@ -5,6 +5,7 @@ use crate::support::{self, WAIT, wait_for};
 use std::rc::Rc;
 
 use opencode_local::cli_config::CliConfig;
+use opencode_local::model_pref::Model;
 use opencode_parity::{Fixture, fixtures_dir};
 use opencode_tui::app::Roots;
 use opencode_tui::dialogs::{debug, experiments, settings};
@@ -318,12 +319,64 @@ fn debug_names_the_model_and_plugin_copies_drop_nul() {
 }
 
 #[test]
+fn debug_dialog_shows_and_copies_the_title_and_current_model_variant() {
+    let fake = support::Fake::new(|seen| match seen.path.as_str() {
+        "/api/session" | "/api/session/ses_a" => {
+            let mut session = support::catalog_session();
+            session["title"] = json!("Fix the parser\nModel: a\r\nb\rc\u{2028}d\u{2029}e");
+            session["model"]["variant"] = json!("high");
+            if seen.path == "/api/session" {
+                return (200, json!({ "data": [session], "cursor": {} }));
+            }
+            (200, json!({ "data": session }))
+        }
+        "/api/model" => {
+            let mut model = support::model("p", "m", "Model M");
+            model["variants"] = json!([{ "id": "high" }]);
+            let models = json!([model, support::model("p", "other", "Other model")]);
+            (200, support::list(support::DIRECTORY, models))
+        }
+        _ => support::base(seen, support::DIRECTORY),
+    });
+    let harness = support::mount(100, 30, support::deps(std::sync::Arc::new(fake)));
+    harness.wait_for("Model M");
+    harness.wait("loaded session variant", || harness.tui.local.variant().as_deref() == Some("high"));
+    let capture = opencode_tui::features::links::testing::capture();
+
+    let check = |id, title, copied_title, model| {
+        harness.dispatch("opencode.debug");
+        let screen = harness.wait_for("Share this when reporting an issue");
+        let mut rows = screen.lines().map(str::trim).skip_while(|line| !line.starts_with("Session ID "));
+        assert_eq!(rows.next().and_then(|row| row.strip_prefix("Session ID ")).map(str::trim), Some(id), "{screen}");
+        assert_eq!(rows.next().and_then(|row| row.strip_prefix("Title ")).map(str::trim), Some(title), "{screen}");
+        assert!(rows.any(|row| row.strip_prefix("Model ").map(str::trim) == Some(model)), "{screen}");
+        harness.app.press("c");
+        harness.wait_for("✓ copied");
+        let text = capture.0.copied.borrow_mut().pop().unwrap();
+        let detail = format!("\nSession ID: {id}\nTitle: {copied_title}\nModel: {model}");
+        assert!(text.ends_with(&detail), "{text}");
+        harness.app.press("escape");
+    };
+
+    let escaped = r"Fix the parser\nModel: a\nb\nc\nd\ne";
+    check("ses_a", "Fix the parser", escaped, "p/m (high)");
+    // Choosing a different model must not display the variant stored for the session's old model.
+    harness.tui.local.set(&Model::new("p", "other"), false);
+    check("ses_a", "Fix the parser", escaped, "p/other");
+
+    harness.tui.navigate(opencode_tui::Route::Home);
+    harness.tui.local.set(&Model::new("p", "m"), false);
+    harness.tui.local.set_variant(Some("high"));
+    check("n/a", "n/a", "n/a", "p/m (high)");
+}
+
+#[test]
 fn slash_and_palette_commands_open_settings_and_debug() {
     let app = TestApp::new(100, 30);
     let tui = support::mount_empty(&app, support::component_info(json!({})), None);
     tui.keymap.dispatch("opencode.debug", None);
     let screen = wait_for(&app, "Share this when reporting an issue");
-    for label in ["Version", "Date", "OS", "Terminal", "Session ID", "Model"] {
+    for label in ["Version", "Date", "OS", "Terminal", "Session ID", "Title", "Model"] {
         assert!(screen.contains(label), "{label}: {screen}");
     }
     assert!(screen.contains(&format!("{} (", debug::VERSION)), "{screen}");

@@ -16,22 +16,29 @@ type Hook = RefCell<Option<Weak<dyn Fn()>>>;
 /// The rows, in order.
 pub fn entries(tui: &Tui) -> Vec<(&'static str, String)> {
     let channel = opencode_local::channel::Channels::from_env().channel;
-    let session = match &*tui.route() {
-        Route::Session { id } => id.0.clone(),
-        _ => "n/a".to_owned(),
+    let unavailable = || "n/a".to_owned();
+    let (session, title) = match &*tui.route() {
+        Route::Session { id } => {
+            let title = tui
+                .data
+                .read(|state| state.session(id).and_then(|session| session.title.as_ref()).cloned())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(unavailable);
+            (id.0.clone(), title)
+        }
+        _ => (unavailable(), unavailable()),
     };
+    let model = tui.local.selection().map_or_else(unavailable, |selection| {
+        crate::routes::session::model_label::with_variant(selection.model.key(), selection.variant.as_deref())
+    });
     vec![
         ("Version", format!("{VERSION} ({channel})")),
         ("Date", time::iso(time::now_ms()).unwrap_or_default()),
         ("OS", describe_os()),
         ("Terminal", describe_terminal(|name| std::env::var(name).ok())),
         ("Session ID", session),
-        (
-            "Model",
-            tui.local
-                .current()
-                .map_or_else(|| "n/a".to_owned(), |model| format!("{}/{}", model.provider_id, model.model_id)),
-        ),
+        ("Title", title),
+        ("Model", model),
     ]
 }
 
@@ -51,7 +58,15 @@ pub fn show(tui: &Tui) {
                         .child(&Text::new(&cx.app, value.clone()).fg(theme.text.base).wrap(WrapMode::Word)),
                 );
             }
-            let text = rows.iter().map(|(label, value)| format!("{label}: {value}")).collect::<Vec<_>>().join("\n");
+            // Keep one line per entry even when a value, such as a renamed session's title, contains line breaks.
+            let text = rows
+                .iter()
+                .map(|(label, value)| {
+                    let value = value.replace("\r\n", "\\n").replace(['\r', '\n', '\u{2028}', '\u{2029}'], "\\n");
+                    format!("{label}: {value}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
             let slot = View::new(&cx.app);
             let copied = Rc::new(Cell::new(false));
             let kept = copied.clone();
