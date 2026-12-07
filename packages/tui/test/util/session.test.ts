@@ -1,6 +1,6 @@
 import type { JobInfo, SessionMessageInfo } from "@opencode/client"
 import { describe, expect, test } from "bun:test"
-import { sessionFamily, ownedJobs, scriptLabel } from "../../src/util/session"
+import { beforeRevert, sessionFamily, ownedJobs, scriptLabel } from "../../src/util/session"
 
 describe("util.session", () => {
   test("flattens nested subagents from any session in the family", () => {
@@ -67,4 +67,18 @@ test("scriptLabel names a script by its first line of code, then its title", () 
   expect(scriptLabel(messages, job)).toBe("// Build both")
   expect(scriptLabel([], { ...job, title: "Build" })).toBe("Build")
   expect(scriptLabel([], job)).toBe("Script")
+})
+
+test("beforeRevert keeps the messages older than the boundary, loaded or not", () => {
+  const messages = [{ id: "msg_b" }, { id: "msg_c" }, { id: "msg_d" }]
+  expect(beforeRevert(messages, undefined)).toBe(messages)
+  expect(beforeRevert(messages, "msg_c")).toEqual([{ id: "msg_b" }])
+  // A boundary older than every loaded message reverts all of them.
+  expect(beforeRevert(messages, "msg_a")).toEqual([])
+  expect(beforeRevert(messages, "msg_e")).toEqual(messages)
+})
+
+test("beforeRevert cuts at a queued prompt's delivery position, not its ID", () => {
+  const messages = [{ id: "msg_c" }, { id: "msg_b" }, { id: "msg_a" }]
+  expect(beforeRevert(messages, "msg_b")).toEqual([{ id: "msg_c" }])
 })

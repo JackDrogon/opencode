@@ -105,7 +105,6 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
-import { usePlugin } from "../../plugin/context"
 import {
   cacheReuseDrop,
   completeGroupBoundary,
@@ -149,6 +148,7 @@ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
 import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } from "./find"
 import { FindBar, FindText, useFindHighlight } from "./find-view"
 import { ActivityTimestamp, finalAnswerEnd, toolEndTime } from "./activity-timestamp"
+import { copyClick, useCopyReply, useReplyBlocks } from "./copy-actions"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
@@ -176,6 +176,7 @@ export function Session(props: {
 }) {
   const epilogue = useEpilogue()
   const clipboard = useClipboard()
+  const copyReply = useCopyReply()
   const paths = useTuiPaths()
   const writeExport = async (file: string, content: string) => {
     await mkdir(path.dirname(file), { recursive: true })
@@ -1479,45 +1480,14 @@ export function Session(props: {
       run: () => scrollToMessage("prev", dialog, true),
     },
     {
-      title: "Copy last assistant message",
+      title: "Copy last reply",
       id: "messages.copy",
       group: "Session",
       slash: {
         name: "copy",
       },
       run: () => {
-        const lastAssistantMessage = messagesBeforeRevert().findLast(
-          (msg) => msg.type === "assistant" || (msg.type === "compaction" && msg.status === "completed" && msg.summary.trim() !== ""),
-        )
-        if (!lastAssistantMessage) {
-          toast.show({ message: "No assistant messages found", variant: "error" })
-          dialog.clear()
-          return
-        }
-
-        const text =
-          lastAssistantMessage.type === "assistant"
-            ? lastAssistantMessage.content
-                .filter((part) => part.type === "text")
-                .map((part) => part.text)
-                .join("\n")
-                .trim()
-            : lastAssistantMessage.type === "compaction" && lastAssistantMessage.status === "completed"
-              ? lastAssistantMessage.summary.trim()
-              : ""
-        if (!text) {
-          toast.show({
-            message: "No text content found in last assistant message",
-            variant: "error",
-          })
-          dialog.clear()
-          return
-        }
-
-        clipboard
-          .write(text)
-          .then(() => toast.show({ message: "Message copied to clipboard!", variant: "success" }))
-          .catch(() => toast.show({ message: "Failed to copy to clipboard", variant: "error" }))
+        void copyReply(route.sessionID)
         dialog.clear()
       },
     },
@@ -2292,6 +2262,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
+  const copyReply = useCopyReply()
   return (
     <>
       <Show when={props.message.error && !interrupted() && !props.message.retry}>
@@ -2310,7 +2281,11 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       </Show>
       <AssistantRetry retry={props.message.retry} />
       <ActivityTimestamp time={config.data.session.timestamps ? finalAnswerEnd(props.message) : undefined} />
-      <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
+      <box
+        flexDirection="row"
+        paddingLeft={3}
+        marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}
+      >
         <text>
           <span style={{ fg: props.message.error ? theme.text.muted : local.agent.color(props.message.agent) }}>
             {Locale.titlecase(props.message.agent)}
@@ -2328,6 +2303,17 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
             <span style={{ fg: theme.text.muted }}> · interrupted</span>
           </Show>
         </text>
+        {/* A control, not reply text, so mouse selections skip it. */}
+        <Show when={props.message.time.completed !== undefined && config.data.mouse}>
+          <text
+            fg={theme.text.action.secondary.base}
+            flexShrink={0}
+            selectable={false}
+            {...copyClick(() => void copyReply(ctx.sessionID, props.message.id))}
+          >
+            {" [Copy]"}
+          </text>
+        </Show>
       </box>
     </>
   )
@@ -2442,7 +2428,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
-  const plugins = usePlugin()
+  const renderBlock = useReplyBlocks(() => props.message.status === "completed")
   const status = () => props.message.status
   const cancelled = () => props.message.status === "failed" && props.message.error.type === "aborted"
   const text = () =>
@@ -2499,7 +2485,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
               find(renderable)
             }}
             syntaxStyle={syntax()}
-            renderBlock={plugins.markdown()}
+            renderBlock={renderBlock()}
             streaming={status() === "running"}
             content={content()}
             tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}

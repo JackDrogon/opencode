@@ -141,6 +141,10 @@ type Store = {
     message: Record<string, SessionMessageInfo[]>
     messageCursor: Record<string, string | undefined>
     messageLoading: Record<string, boolean>
+    // Sessions whose transcript starts at a known place in the server's: a page read, or the session's creation.
+    // Only these keep their older pages when the newest page is read again. A transcript that events alone built
+    // has no cursor to the messages before it.
+    messageAnchored: Record<string, true | undefined>
     pending: Record<string, SessionInboxInfo[]>
     permission: Record<string, PermissionRequest[]>
     // Pending forms keyed by owner: a session ID or the temporary "global" elicitation sentinel.
@@ -409,6 +413,7 @@ export function createData(config: CreateDataInput) {
       message: {},
       messageCursor: {},
       messageLoading: {},
+      messageAnchored: {},
       pending: {},
       permission: {},
       form: {},
@@ -427,10 +432,6 @@ export function createData(config: CreateDataInput) {
     Object.values(store.session.info).toSorted((a, b) => b.time.updated - a.time.updated),
   )
   const messageIndex = new Map<string, Map<string, number>>()
-  // Sessions whose transcript starts at a known place in the server's: a page read, or the session's creation.
-  // Only these keep their older pages when the newest page is read again. A transcript that events alone built
-  // has no cursor to the messages before it.
-  const anchored = new Set<string>()
   // Inputs by session that an inbox read stopped listing: delivered or cancelled while the event was missed. Their
   // rows stay where they were admitted until a transcript read places or drops them.
   const stranded = new Map<string, Set<string>>()
@@ -763,7 +764,6 @@ export function createData(config: CreateDataInput) {
     sync.invalidate(`session.pending:${sessionID}`)
     sync.invalidate(`session.message:${sessionID}`)
     messageLoads.delete(sessionID)
-    anchored.delete(sessionID)
     stranded.delete(sessionID)
     // Keep unacknowledged submissions until their echo or rollback settles them.
     const pending = store.session.pending[sessionID]?.filter((item) => outbox.has(item.id)) ?? []
@@ -776,6 +776,7 @@ export function createData(config: CreateDataInput) {
         delete draft.message[sessionID]
         delete draft.messageCursor[sessionID]
         delete draft.messageLoading[sessionID]
+        delete draft.messageAnchored[sessionID]
         delete draft.pending[sessionID]
         if (messages.length) draft.message[sessionID] = messages
         if (pending.length) draft.pending[sessionID] = pending
@@ -818,7 +819,6 @@ export function createData(config: CreateDataInput) {
     removeJobTree(sessionID)
     store.session.pending[sessionID]?.forEach((item) => outbox.delete(item.id))
     messageIndex.delete(sessionID)
-    anchored.delete(sessionID)
     stranded.delete(sessionID)
     sync.invalidate(`session:${sessionID}`)
     sync.invalidate(`session.family:${sessionID}`)
@@ -834,6 +834,7 @@ export function createData(config: CreateDataInput) {
         delete draft.message[sessionID]
         delete draft.messageCursor[sessionID]
         delete draft.messageLoading[sessionID]
+        delete draft.messageAnchored[sessionID]
         delete draft.pending[sessionID]
         delete draft.permission[sessionID]
         delete draft.form[sessionID]
@@ -935,7 +936,7 @@ export function createData(config: CreateDataInput) {
         // hydration can load pending and projected messages atomically.
         sync.complete(`session.pending:${event.data.sessionID}`)
         sync.complete(`session.message:${event.data.sessionID}`)
-        anchored.add(event.data.sessionID)
+        setStore("session", "messageAnchored", event.data.sessionID, true)
         return
       case "session.deleted":
         markDeleted(event.data.sessionID)
@@ -1444,7 +1445,7 @@ export function createData(config: CreateDataInput) {
         }
         // The boundary is older than the loaded history, so all of it was reverted: keep only inputs and read again.
         if (!store.session.message[event.data.sessionID]?.length) return
-        anchored.delete(event.data.sessionID)
+        setStore("session", "messageAnchored", event.data.sessionID, undefined)
         message.update(event.data.sessionID, (draft, index) => {
           const inputs = new Set(result.session.input.list(event.data.sessionID))
           const remaining = draft.filter((item) => outbox.has(item.id) || inputs.has(item.id))
@@ -1973,7 +1974,7 @@ export function createData(config: CreateDataInput) {
           sync.complete(`session.family:${id}`)
           sync.complete(`session.pending:${id}`)
           sync.complete(`session.message:${id}`)
-          anchored.add(id)
+          setStore("session", "messageAnchored", id, true)
         }
         // Wrapped so even a synchronous client failure reaches the rollback.
         const request = Promise.resolve()
@@ -2171,7 +2172,7 @@ export function createData(config: CreateDataInput) {
             // The loaded messages that are where the server has them, oldest first. An input's row sits where it was
             // admitted until its delivery moves it, so it is not history.
             const history = () => {
-              if (!anchored.has(sessionID)) return []
+              if (!store.session.messageAnchored[sessionID]) return []
               const inputs = new Set(result.session.input.list(sessionID))
               return (store.session.message[sessionID] ?? []).filter(
                 (item) => !outbox.has(item.id) && !inputs.has(item.id) && !stranded.get(sessionID)?.has(item.id),
@@ -2234,7 +2235,7 @@ export function createData(config: CreateDataInput) {
                 outbox.delete(id)
                 removePending(sessionID, id)
               })
-              anchored.add(sessionID)
+              setStore("session", "messageAnchored", sessionID, true)
               stranded.delete(sessionID)
               // A reload can replace a part whose stream this client was following with the server's empty read.
               clearStreaming(new Set(messages.map((message) => message.id)))
@@ -2247,6 +2248,10 @@ export function createData(config: CreateDataInput) {
         },
         more(sessionID: string) {
           return store.session.messageCursor[sessionID] !== undefined
+        },
+        /** Whether the transcript starts at a known place in the server's: a page was read, or this client created the session. */
+        anchored(sessionID: string) {
+          return store.session.messageAnchored[sessionID] === true
         },
         loading(sessionID: string) {
           return store.session.messageLoading[sessionID] ?? false

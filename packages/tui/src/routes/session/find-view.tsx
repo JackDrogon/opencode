@@ -197,7 +197,7 @@ export function useFindHighlight(part: () => FindPart) {
   // Everything the part shows, in order, with the matches each piece shows and how many come before.
   function shown(pattern: RegExp) {
     if (cache?.pattern === pattern) return cache.items
-    const pieces = (markdown?.blocks ?? []).flatMap(({ renderable: node }): Omit<ShownItem, "first">[] => {
+    const pieces = (markdown?.blocks ?? []).flatMap(({ kind, renderable: node }): Omit<ShownItem, "first">[] => {
       if (node instanceof TextRenderable)
         return [
           {
@@ -211,22 +211,28 @@ export function useFindHighlight(part: () => FindPart) {
         ]
       // Code blocks paint their own current match in `code`.
       if (node instanceof CodeRenderable) return [{ node, ranges: findRanges(node.content, pattern) }]
-      if (!(node instanceof TextTableRenderable)) return []
-      return node.content.flatMap((row, r) =>
+      // A table with copy actions is wrapped together with their row (`copyActions`). A table in a quote or a list
+      // is a block of its own, so only a table block is unwrapped.
+      const table =
+        node instanceof TextTableRenderable || kind !== "table"
+          ? node
+          : node?.getChildren().find((child): child is TextTableRenderable => child instanceof TextTableRenderable)
+      if (!(table instanceof TextTableRenderable)) return []
+      return table.content.flatMap((row, r) =>
         row.flatMap((cell, c): Omit<ShownItem, "first">[] => {
           if (!cell) return []
           const mark = (range: FindRange, occurrence: number) => {
-            node.content = node.content.map((cells, i) =>
+            table.content = table.content.map((cells, i) =>
               i === r
                 ? cells.map((value, j) => (j === c && value ? paintChunks(value, [range], paintCurrent) : value))
                 : cells,
             )
             // The table keeps its row layout to itself; rows are spread over its height evenly enough to reveal one.
             ctx.find.located({ ...part(), occurrence }, () =>
-              node.isDestroyed ? undefined : node.y + Math.floor((node.height * r) / node.content.length),
+              table.isDestroyed ? undefined : table.y + Math.floor((table.height * r) / table.content.length),
             )
           }
-          return [{ node, ranges: findRanges(cell.map((chunk) => chunk.text).join(""), pattern), mark }]
+          return [{ node: table, ranges: findRanges(cell.map((chunk) => chunk.text).join(""), pattern), mark }]
         }),
       )
     })
