@@ -52,6 +52,8 @@ struct GenuiCallArgs<'a> {
     streaming: bool,
     hits: crate::genui::Hits<'a>,
     tips: &'a [(String, String)],
+    tables: &'a crate::table_fmt::copy::Tables<'a>,
+    start: usize,
 }
 
 struct SplitCallArgs<'a> {
@@ -86,6 +88,8 @@ struct StyledWrapArgs<'a> {
     hints: Option<crate::style::MarkdownHints>,
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     opts: crate::style::SplitMarkdownOpts,
+    tables: &'a crate::table_fmt::copy::Tables<'a>,
+    start: usize,
 }
 
 struct SegReplyArgs<'a> {
@@ -170,7 +174,7 @@ mod ops {
         fn code_wrap_of(&self, scope: &str) -> CodeWrap { CodeWrap::of(self, scope) }
         fn column_frame_key(&self, session: &str) -> Option<Rc<str>> { crate::genui::column_frame_key_for(self, Some(session)) }
         fn genui_reply(&self, p: &Pal, a: &GenuiCallArgs<'_>, fade: &dyn Fn() -> f32, links: Option<CodeLinks>) -> Option<El> {
-            crate::genui::reply_in(self, p, a.session, a.scope, a.row_key, a.ordinals, a.body, fade, a.streaming, a.hits, a.tips, links)
+            crate::genui::reply_in_with_tables(self, p, a.session, a.scope, a.row_key, a.ordinals, a.body, fade, a.streaming, a.hits, a.tips, links, a.tables, a.start)
         }
         fn try_split(&self, p: &Pal, a: &SplitCallArgs<'_>, get_msg: &MsgRcFn<'_>, make_media: &MediaFn<'_>) -> Option<El> {
             stream_prefix::try_render_split(
@@ -180,11 +184,21 @@ mod ops {
             )
         }
         fn styled_wrap(&self, p: &Pal, a: StyledWrapArgs<'_>, get_msg: &MsgRcFn<'_>, make_media: &MediaFn<'_>) -> El {
-            crate::style::markdown_styled_wrap_split::<S>(
-                p, a.body, a.fade, a.streaming, a.animate, a.style, a.highlights,
-                crate::copied::shared(self), get_msg, make_media,
-                a.tips, a.prompt, a.links, a.wrap, a.hints, a.stream_key, a.opts,
-            )
+            a.tables.render::<S>(p, a.start, a.body, a.highlights, |section, marks, offsets| {
+                let original_section = section.len() == a.body.len() && std::ptr::eq(section.as_ptr(), a.body.as_ptr());
+                let mut opts = a.opts;
+                opts.table_key = opts.table_key.filter(|_| original_section);
+                opts.code_index_offset = a.opts.code_index_offset + offsets.code;
+                opts.diff_index_offset = a.opts.diff_index_offset + offsets.diff;
+                crate::style::markdown_styled_wrap_split::<S>(
+                    p, section, a.fade, a.streaming, a.animate, a.style.clone(), marks,
+                    crate::copied::shared(self), get_msg, make_media,
+                    a.tips, a.prompt, a.links.clone(), a.wrap.clone(),
+                    if original_section { a.hints } else { None },
+                    a.stream_key.filter(|_| original_section),
+                    opts,
+                )
+            })
         }
         fn video_reply(&self, p: &Pal, a: &SegReplyArgs<'_>, render: &SegRenderFn<'_>) -> Option<El> {
             crate::video::reply(self, p, a.session, a.row_key, a.src, a.streaming, render)
@@ -476,6 +490,7 @@ fn markdown_view_outlined(
         stream_key,
         resolved_chips,
     } = a;
+    let original = src;
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
     let want_stream = stream_key.is_some_and(|k| k.len == src.len());
@@ -511,6 +526,11 @@ fn markdown_view_outlined(
         None => (Cow::Borrowed(src), Vec::new(), scan, stream_key),
     };
     let src = src.as_ref();
+    let tables = if !streaming && message.is_some() && scan.is_none_or(|sc| sc.has(row_height::FLAG_PIPE)) {
+        crate::table_fmt::copy::Tables::new(original, src)
+    } else {
+        crate::table_fmt::copy::Tables::default()
+    };
     let src_len = src.len();
     let expected_epoch = stream_key.filter(|k| k.len == src_len).map(|k| k.epoch);
     let code_source_meta = (streaming
@@ -566,7 +586,8 @@ fn markdown_view_outlined(
                        style: rune_kit::MarkdownStyle,
                        bool_code_ov: bool,
                        highlights: &[MdHighlight<'_>],
-                       whole: bool| {
+                       whole: bool,
+                       start: usize| {
         let wrap = s
             .code_wrap_of(scope)
             .with_overflow_frame(bool_code_ov.then(|| s.column_frame_key(session)).flatten())
@@ -588,13 +609,7 @@ fn markdown_view_outlined(
             heading_offset.set(Some(offset));
             offset
         });
-        let make_seg_media = || {
-            if whole {
-                make_media()
-            } else {
-                media.get_or_init(&make_media).clone()
-            }
-        };
+        let make_seg_media = || media.get_or_init(&make_media).clone();
         s.styled_wrap(
             p,
             StyledWrapArgs {
@@ -616,12 +631,15 @@ fn markdown_view_outlined(
                     heading_level_offset,
                     windowed: allow_windowed && whole, reply_streaming: streaming,
                 },
+                tables: &tables,
+                start,
             },
             &get_msg_rc,
             &make_seg_media,
         )
     };
     let render_seg = |tag: char, range: Range<usize>, suffix: &str| -> El {
+        let start = range.start;
         let prep = prepare_segment(row_key, src, hits, tag, range, suffix);
         let seg_hits = hits.map(|_| (prep.ranges.as_slice(), prep.active));
         if let Some(view) = s.genui_reply(
@@ -635,6 +653,8 @@ fn markdown_view_outlined(
                 streaming,
                 hits: seg_hits,
                 tips: &tips,
+                tables: &tables,
+                start,
             },
             &|| fade,
             links.clone(),
@@ -651,6 +671,7 @@ fn markdown_view_outlined(
             bool_code_ov,
             &highlights,
             false,
+            start,
         )
     };
     let seg_reply = SegReplyArgs { session, row_key, src, streaming, media_skip, message, col_w };
@@ -691,6 +712,8 @@ fn markdown_view_outlined(
                         streaming,
                         hits,
                         tips: &tips,
+                        tables: &tables,
+                        start: 0,
                     },
                     &whole_fade,
                     links.clone(),
@@ -742,7 +765,7 @@ fn markdown_view_outlined(
             // how its prefix parses. Its remounted paragraphs are already on screen.
             let eff_fade = whole_fade();
             let highlights = s.find_markdown_highlights(p, row_key);
-            let el = styled_wrap(row_key, src, eff_fade, style, bool_code_ov, &highlights, true);
+            let el = styled_wrap(row_key, src, eff_fade, style, bool_code_ov, &highlights, true, 0);
             (el, row_max_w, row_pl)
         },
         |v| (v, col_w, 0.0),

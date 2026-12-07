@@ -3,9 +3,12 @@
 use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use opencode_api::generated::{SessionID, SessionMessageInfo};
+use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_local::cli_config::{Info, Session, Verbosity};
 use opencode_parity::assert_fixture;
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
@@ -121,6 +124,10 @@ struct Kit {
 
 deref_harness!(Kit);
 
+fn still_medium() -> Info {
+    Info { session: Some(Session { verbosity: Some(Verbosity::Medium), ..Session::default() }), ..support::still() }
+}
+
 impl Kit {
     fn new(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Self {
         Self::sized(100, 30, session, messages, inbox)
@@ -136,7 +143,7 @@ impl Kit {
         let fake = fake(session, messages, inbox);
         let seen = fake.log();
         let deps = Deps {
-            config: support::config(support::still()),
+            config: support::config(still_medium()),
             route: Route::Session { id },
             ..support::deps(Arc::new(fake))
         };
@@ -564,6 +571,316 @@ fn copies_and_the_parent_report_their_outcome() {
     kit.wait_for("Hello");
     kit.leader("y");
     kit.wait_for("No assistant messages found");
+}
+
+#[test]
+fn reply_copy_slash_footer_and_adjacent_tables_write_their_own_text() {
+    let table = "| name | note |\n| --- | --- |\n| a, b | say \"hi\" |\n| a\\|b | ` x ` |\n| short |";
+    let next = "| c | d |\n| - | - |\n| second table | z |";
+    let source = format!(
+        "```md\n| fenced |\n| --- |\n| not a table |\n```\n\n> | quoted |\n> | --- |\n\n{table}\n\nBetween\n\n{next}"
+    );
+    let mut messages = turns();
+    messages[3]["content"] = json!([{ "type": "text", "text": source }]);
+    messages[3]["finish"] = json!("tool-calls");
+    messages.push(assistant(
+        "msg_05",
+        1_772_539_263_000,
+        json!([
+            { "type": "text", "text": "  Done.  " }, { "type": "text", "text": " " },
+            { "type": "text", "text": "Second part." },
+        ]),
+    ));
+    let capture = opencode_tui::features::links::testing::capture();
+    let kit = Kit::sized(100, 55, session("ses_a", json!({})), messages, vec![]);
+    kit.wait_for("Second part.");
+    let screen = kit.wait_for("Copy TSV · Copy CSV · Copy Markdown");
+    assert_eq!(screen.matches("Copy TSV").count(), 2, "{screen}");
+    let table_actions: Vec<_> =
+        screen.lines().enumerate().filter(|(_, line)| line.contains("Copy TSV")).map(|(row, _)| row).collect();
+    let between = screen.lines().position(|line| line.contains("Between")).unwrap();
+    let second = screen.lines().position(|line| line.contains("second table")).unwrap();
+    assert!(table_actions[0] < between && between < second && second < table_actions[1], "{screen}");
+    kit.app.type_text("/copy");
+    kit.app.press("return");
+    kit.wait_for("Copied reply as Markdown");
+    let click = |label: &str| {
+        let screen = kit.app.text();
+        let (x, y) = support::at(&screen, label).unwrap_or_else(|| panic!("{screen}"));
+        kit.app.click(x, y);
+    };
+    click("Copy CSV");
+    click("Copy TSV");
+    click("Copy Markdown");
+    let (x, y) = support::at(&kit.app.text(), "Copy Markdown").unwrap();
+    kit.app.click(x, (y as usize + table_actions[1] - table_actions[0]) as u16);
+    let (x, y) = support::at(&kit.app.text(), "[Copy]").unwrap();
+    kit.app.drag((x, y), (x + 2, y));
+    assert_eq!(capture.0.copied.borrow().len(), 5);
+    click("[Copy]");
+    assert_eq!(
+        &*capture.0.copied.borrow(),
+        &[
+            "Done.\n\nSecond part.".to_owned(),
+            "name,note\n\"a, b\",\"say \"\"hi\"\"\"\na|b,x\nshort,".to_owned(),
+            "name\tnote\na, b\tsay \"hi\"\na|b\tx\nshort\t".to_owned(),
+            table.to_owned(),
+            next.to_owned(),
+            "I read it.".to_owned(),
+        ],
+    );
+}
+
+#[test]
+fn reply_copy_reads_paged_predecessors_without_moving_the_transcript() {
+    struct HoldFirstRead {
+        server: Fake,
+        armed: AtomicBool,
+        started: AtomicBool,
+        cancelled: AtomicBool,
+    }
+
+    impl Transport for HoldFirstRead {
+        fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, String>> {
+            if request.url.path() == "/api/session/ses_a/message"
+                && request.url.query_pairs().any(|(key, value)| key == "limit" && value == "200")
+                && self.armed.swap(false, Ordering::SeqCst)
+            {
+                struct Held<'a>(&'a AtomicBool);
+                impl Drop for Held<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::SeqCst);
+                    }
+                }
+                let held = Held(&self.cancelled);
+                self.started.store(true, Ordering::SeqCst);
+                return Box::pin(async move {
+                    let _held = held;
+                    std::future::pending().await
+                });
+            }
+            self.server.send(request)
+        }
+    }
+
+    let mut messages = vec![
+        user("msg_000", 1, "Prompt"),
+        assistant("msg_001", 2, json!([{ "type": "text", "text": "Earlier step" }])),
+        json!({
+            "id": "msg_002", "type": "compaction", "status": "completed", "reason": "manual",
+            "summary": "The summary", "time": { "created": 3 },
+        }),
+    ];
+    for i in 3..210 {
+        let mut step = assistant(&format!("msg_{i:03}"), 1000 + i, json!([]));
+        step["finish"] = json!("tool-calls");
+        messages.push(step);
+    }
+    messages.extend([
+        // Idle is not a delivered prompt, and avoids a legacy turn's automatic backfill.
+        json!({ "id": "msg_210", "type": "idle", "outcome": "succeeded", "time": { "created": 3000 } }),
+        assistant("msg_211", 4000, json!([])),
+    ]);
+    let inbox = vec![json!({
+        "id": "msg_212", "sessionID": "ses_a", "time": { "created": 6000 }, "type": "user",
+        "delivery": "queue", "payload": { "text": "Queued prompt" },
+    })];
+    let session = SessionID("ses_a".into());
+    let transport = Arc::new(HoldFirstRead {
+        server: fake(self::session("ses_a", json!({})), messages, inbox),
+        armed: AtomicBool::new(false),
+        started: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+    });
+    let deps = Deps {
+        config: support::config(still_medium()),
+        route: Route::Session { id: session.clone() },
+        ..support::deps(transport.clone())
+    };
+    let kit = Kit { harness: support::mount(100, 30, deps), seen: transport.server.log() };
+    kit.wait_for("Fix the parser");
+    kit.wait_for("1 queued");
+    assert!(kit.app.wait_until(WAIT, || kit.tui.data.read(|state| state.message(&session, "msg_211").is_some())));
+    let held = kit.tui.data.read(|state| state.messages(&session).len());
+    assert!(held < 210);
+    assert!(kit.tui.data.read(|state| state.message(&session, "msg_001").is_none()));
+    kit.clear();
+    let capture = opencode_tui::features::links::testing::capture();
+    transport.armed.store(true, Ordering::SeqCst);
+    kit.tui.keymap.dispatch("messages.copy", None);
+    assert!(kit.app.wait_until(WAIT, || transport.started.load(Ordering::SeqCst)));
+
+    kit.tui.keymap.dispatch("messages.copy", None);
+    kit.wait_for("Copied reply as Markdown");
+    assert!(kit.app.wait_until(WAIT, || transport.cancelled.load(Ordering::SeqCst)));
+    assert_eq!(capture.0.copied.borrow().as_slice(), ["Earlier step"]);
+    let history = kit.seen.lock().unwrap().iter().filter(|seen| seen.param("limit") == "200").count();
+    assert_eq!(history, 2);
+    assert_eq!(kit.tui.data.read(|state| state.messages(&session).len()), held);
+}
+
+#[test]
+fn reply_copy_copies_only_final_answer_across_idle_synthetic_and_compaction() {
+    let mut tool_step = assistant("msg_05", 1_772_539_205_000, json!([]));
+    tool_step["finish"] = json!("tool-calls");
+    let messages = vec![
+        user("msg_01", 1_772_539_201_000, "Initial question"),
+        assistant("msg_02", 1_772_539_202_000, json!([{ "type": "text", "text": "Previous answer" }])),
+        json!({ "id": "msg_03", "type": "idle", "outcome": "succeeded", "time": { "created": 1_772_539_203_000_u64 } }),
+        json!({
+            "id": "msg_04", "type": "synthetic", "source": "goal", "text": "Continue toward goal",
+            "time": { "created": 1_772_539_204_000_u64 },
+        }),
+        json!({
+            "id": "msg_04b", "type": "compaction", "status": "completed", "reason": "auto",
+            "summary": "Huge summary", "time": { "created": 1_772_539_204_500_u64 },
+        }),
+        tool_step,
+        assistant("msg_06", 1_772_539_206_000, json!([{ "type": "text", "text": "Final answer" }])),
+        json!({ "id": "msg_07", "type": "idle", "outcome": "succeeded", "time": { "created": 1_772_539_207_000_u64 } }),
+    ];
+    let capture = opencode_tui::features::links::testing::capture();
+    let kit = Kit::sized(100, 40, session("ses_a", json!({})), messages, vec![]);
+    kit.wait_for_all(&["Final answer", "[Copy]"]);
+    kit.clear();
+    kit.app.type_text("/copy");
+    kit.app.press("return");
+    kit.wait_for("Copied reply as Markdown");
+    let screen = kit.app.text();
+    let (x, y) = screen
+        .lines()
+        .enumerate()
+        .filter_map(|(row, line)| line.find("[Copy]").map(|col| (col as u16, row as u16)))
+        .last()
+        .unwrap_or_else(|| panic!("{screen}"));
+    kit.app.click(x, y);
+    assert_eq!(&*capture.0.copied.borrow(), &["Final answer", "Final answer"]);
+    let history = kit.seen.lock().unwrap().iter().filter(|seen| seen.param("limit") == "200").count();
+    assert_eq!(history, 0);
+}
+
+#[test]
+fn reply_copy_ignores_manual_compaction_summary() {
+    let messages = vec![
+        user("msg_01", 1_772_539_201_000, "Prompt"),
+        assistant("msg_02", 1_772_539_202_000, json!([{ "type": "text", "text": "Last assistant message" }])),
+        json!({
+            "id": "msg_03", "type": "compaction", "status": "completed", "reason": "manual",
+            "summary": "Manual compaction summary", "time": { "created": 1_772_539_203_000_u64 },
+        }),
+    ];
+    let capture = opencode_tui::features::links::testing::capture();
+    let kit = Kit::new(session("ses_a", json!({})), messages, vec![]);
+    kit.wait_for("Last assistant message");
+    kit.tui.keymap.dispatch("messages.copy", None);
+    kit.wait_for("Copied reply as Markdown");
+    assert_eq!(&*capture.0.copied.borrow(), &["Last assistant message"]);
+
+    let compaction_only = vec![
+        user("msg_01", 1_772_539_201_000, "Prompt"),
+        json!({
+            "id": "msg_02", "type": "compaction", "status": "completed", "reason": "manual",
+            "summary": "Manual compaction summary", "time": { "created": 1_772_539_202_000_u64 },
+        }),
+    ];
+    let kit = Kit::new(session("ses_a", json!({})), compaction_only, vec![]);
+    kit.wait_for("Prompt");
+    kit.tui.keymap.dispatch("messages.copy", None);
+    kit.wait_for("No assistant messages found");
+}
+
+#[test]
+fn reply_copy_stops_at_revert_position_and_keeps_slash_when_mouse_is_disabled() {
+    let mut messages = turns();
+    // This delivered prompt kept its earlier admission ID.
+    messages[2]["id"] = json!("msg_00");
+    let kit = Kit::new(session("ses_a", json!({ "revert": { "messageID": "msg_00" } })), messages, vec![]);
+    kit.wait_for("[Copy]");
+    opencode_tui::dialogs::settings::update(&kit.tui, |draft| {
+        opencode_tui::dialogs::settings::set_path(draft, &["mouse"], json!(false));
+    });
+    assert!(kit.app.wait_until(WAIT, || !kit.app.text().contains("[Copy]")));
+    let capture = opencode_tui::features::links::testing::capture();
+    kit.app.type_text("/copy");
+    kit.app.press("return");
+    kit.wait_for("Copied reply as Markdown");
+    assert_eq!(&*capture.0.copied.borrow(), &["I read it."]);
+}
+
+#[test]
+fn reply_copy_stops_at_side_thread_notice_in_loaded_and_paged_history() {
+    let notice = |id: &str, created: u64| {
+        json!({
+            "id": id,
+            "type": "synthetic",
+            "text": "<side-thread/>",
+            "description": "/btw side thread",
+            "metadata": { "notice": "side-thread" },
+            "time": { "created": created },
+        })
+    };
+
+    // Case 1: side-thread notice is in the loaded page; never copy parent messages or page older history.
+    let loaded = vec![
+        user("msg_01", 1, "Parent prompt"),
+        assistant("msg_02", 2, json!([{ "type": "text", "text": "Parent answer" }])),
+        notice("msg_03", 3),
+        user("msg_04", 4, "Side question"),
+    ];
+    let capture = opencode_tui::features::links::testing::capture();
+    let kit = Kit::new(session("ses_a", json!({})), loaded, vec![]);
+    kit.wait_for("Side question");
+    kit.clear();
+    kit.tui.keymap.dispatch("messages.copy", None);
+    kit.wait_for("No assistant messages found");
+    assert!(capture.0.copied.borrow().is_empty());
+    let history = kit.seen.lock().unwrap().iter().filter(|seen| seen.param("limit") == "200").count();
+    assert_eq!(history, 0);
+
+    // Case 2: side-thread notice is in an older off-view page; paging stops at the notice and ignores parent replies.
+    let mut paged_empty = vec![
+        user("msg_000", 1, "Parent prompt"),
+        assistant("msg_001", 2, json!([{ "type": "text", "text": "Parent answer" }])),
+        notice("msg_002", 3),
+        user("msg_003", 4, "Side question"),
+    ];
+    for i in 4..210 {
+        let mut step = assistant(&format!("msg_{i:03}"), 1000 + i, json!([]));
+        step["finish"] = json!("tool-calls");
+        paged_empty.push(step);
+    }
+    paged_empty.push(assistant("msg_210", 4000, json!([])));
+    let ses = SessionID("ses_a".into());
+    let kit = Kit::new(session("ses_a", json!({})), paged_empty, vec![]);
+    assert!(kit.app.wait_until(WAIT, || kit.tui.data.read(|state| state.message(&ses, "msg_210").is_some())));
+    assert!(kit.tui.data.read(|state| state.message(&ses, "msg_002").is_none()));
+    kit.clear();
+    kit.tui.keymap.dispatch("messages.copy", None);
+    kit.wait_for("Nothing to copy");
+    assert!(capture.0.copied.borrow().is_empty());
+    let history = kit.seen.lock().unwrap().iter().filter(|seen| seen.param("limit") == "200").count();
+    assert!(history >= 1);
+
+    // Case 3: when an own text reply exists after the off-view notice, paging copies that own reply only.
+    let mut paged_own = vec![
+        user("msg_000", 1, "Parent prompt"),
+        assistant("msg_001", 2, json!([{ "type": "text", "text": "Parent answer" }])),
+        notice("msg_002", 3),
+        user("msg_003", 4, "Side question"),
+        assistant("msg_004", 5, json!([{ "type": "text", "text": "Side answer" }])),
+    ];
+    for i in 5..210 {
+        let mut step = assistant(&format!("msg_{i:03}"), 1000 + i, json!([]));
+        step["finish"] = json!("tool-calls");
+        paged_own.push(step);
+    }
+    paged_own.push(assistant("msg_210", 4000, json!([])));
+    let kit = Kit::new(session("ses_a", json!({})), paged_own, vec![]);
+    assert!(kit.app.wait_until(WAIT, || kit.tui.data.read(|state| state.message(&ses, "msg_210").is_some())));
+    assert!(kit.tui.data.read(|state| state.message(&ses, "msg_004").is_none()));
+    kit.tui.keymap.dispatch("messages.copy", None);
+    kit.wait_for("Copied reply as Markdown");
+    assert_eq!(capture.0.copied.borrow().as_slice(), ["Side answer"]);
 }
 
 /// The export written to the working directory for `session`, removed once read.

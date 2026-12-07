@@ -6,6 +6,7 @@ use opencode_api::generated::{
 use opencode_store::{MessageKey, Transcript};
 use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent, titlecase};
 
+use super::super::copy;
 use super::errors::StepError;
 use super::list::{Context, Switch};
 use super::timestamp::{ActivityTimestamp, final_answer_end};
@@ -18,16 +19,32 @@ pub struct Footer {
     timestamp: ActivityTimestamp,
     line_box: View,
     line: Text,
+    copy: Text,
+    message_id: Rc<RefCell<String>>,
     rendered: RefCell<String>,
 }
 
 impl Footer {
     pub fn new(cx: &Context<'_>) -> Self {
         let error = StepError::new(cx);
-        let line = Text::new(cx.app, "").wrap(WrapMode::Word);
-        let line_box = View::new(cx.app).padding_edge(Edge::Left, 3).child(&line);
+        let line = Text::new(cx.app, "").wrap(WrapMode::Word).shrink(1.0).min_width(0);
+        let message_id = Rc::new(RefCell::new(String::new()));
+        let (id, session) = (message_id.clone(), cx.session.clone());
+        let copy =
+            copy::control(cx.app, " [Copy]", move |tui| copy::reply(tui, &session, Some(&id.borrow())), cx.tui.weak())
+                .fg(cx.theme.text.action.secondary.base);
+        let line_box = View::new(cx.app).row().padding_edge(Edge::Left, 3).child(&line).child(&copy);
         let root = View::new(cx.app).column().shrink(0.0).child(error.root()).child(&line_box);
-        Self { root, error, timestamp: ActivityTimestamp::default(), line_box, line, rendered: RefCell::default() }
+        Self {
+            root,
+            error,
+            timestamp: ActivityTimestamp::default(),
+            line_box,
+            line,
+            copy,
+            message_id,
+            rendered: RefCell::default(),
+        }
     }
 
     pub fn root(&self) -> &View {
@@ -37,6 +54,7 @@ impl Footer {
     pub fn restyle(&self, cx: &Context<'_>) {
         self.error.restyle(cx);
         self.line.fg(cx.theme.text.base);
+        self.copy.fg(cx.theme.text.action.secondary.base);
         self.rendered.take();
     }
 
@@ -54,6 +72,7 @@ impl Footer {
             if self.rendered.replace(text.to_owned()) != text {
                 self.line.set_text(vec![Span::styled(text, muted)]);
             }
+            self.copy.visible(false);
             self.line_box.margin_edge(Edge::Top, 0).visible(interrupted);
             return;
         }
@@ -81,6 +100,8 @@ impl Footer {
         if self.rendered.replace(rendered.clone()) != rendered {
             self.line.set_text(spans);
         }
+        self.message_id.borrow_mut().clone_from(&message.id.0);
+        self.copy.visible(cx.mouse && message.time.completed.is_some());
         let spaced = message.retry.is_some() || (message.error.is_some() && !interrupted);
         self.line_box.margin_edge(Edge::Top, if spaced { 1 } else { 0 });
         // The turn is not over while background subagents it launched still work and will report

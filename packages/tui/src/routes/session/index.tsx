@@ -43,6 +43,7 @@ import {
   type SessionMessageAssistantReasoning,
   type SessionMessageAssistantText,
   type SessionMessageAssistantTool,
+  type SessionMessageCompaction,
   type SessionMessageUser,
   type SessionInfo,
   type ModelInfo,
@@ -114,7 +115,6 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
 import { Slot } from "../../plugin/render"
-import { usePlugin } from "../../plugin/context"
 import {
   cacheReuseDrop,
   completeGroupBoundary,
@@ -159,6 +159,7 @@ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
 import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } from "./find"
 import { FindBar, FindText, useFindHighlight } from "./find-view"
 import { ActivityTimestamp, finalAnswerEnd, toolEndTime } from "./activity-timestamp"
+import { copyClick, useCopyReply, useReplyBlocks } from "./copy-actions"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
@@ -192,6 +193,7 @@ export function Session(props: {
 }) {
   const epilogue = useEpilogue()
   const clipboard = useClipboard()
+  const copyReply = useCopyReply()
   const paths = useTuiPaths()
   const writeExport = async (file: string, content: string) => {
     await mkdir(path.dirname(file), { recursive: true })
@@ -1665,45 +1667,14 @@ export function Session(props: {
       run: () => scrollToMessage("prev", dialog, true),
     },
     {
-      title: "Copy last assistant message",
+      title: "Copy last reply",
       id: "messages.copy",
       group: "Session",
       slash: {
         name: "copy",
       },
       run: () => {
-        const lastAssistantMessage = messagesBeforeRevert().findLast(
-          (msg) => msg.type === "assistant" || (msg.type === "compaction" && msg.status === "completed" && msg.summary.trim() !== ""),
-        )
-        if (!lastAssistantMessage) {
-          toast.show({ message: "No assistant messages found", variant: "error" })
-          dialog.clear()
-          return
-        }
-
-        const text =
-          lastAssistantMessage.type === "assistant"
-            ? lastAssistantMessage.content
-                .filter((part) => part.type === "text")
-                .map((part) => part.text)
-                .join("\n")
-                .trim()
-            : lastAssistantMessage.type === "compaction" && lastAssistantMessage.status === "completed"
-              ? lastAssistantMessage.summary.trim()
-              : ""
-        if (!text) {
-          toast.show({
-            message: "No text content found in last assistant message",
-            variant: "error",
-          })
-          dialog.clear()
-          return
-        }
-
-        clipboard
-          .write(text)
-          .then(() => toast.show({ message: "Message copied to clipboard!", variant: "success" }))
-          .catch(() => toast.show({ message: "Failed to copy to clipboard", variant: "error" }))
+        void copyReply(currentSessionID())
         dialog.clear()
       },
     },
@@ -2670,6 +2641,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
+  const copyReply = useCopyReply()
   return (
     <>
       <Show when={props.message.error && !interrupted() && !props.message.retry}>
@@ -2688,7 +2660,11 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       </Show>
       <AssistantRetry retry={props.message.retry} />
       <ActivityTimestamp time={config.data.session.timestamps ? finalAnswerEnd(props.message) : undefined} />
-      <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
+      <box
+        flexDirection="row"
+        paddingLeft={3}
+        marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}
+      >
         <text>
           <span style={{ fg: props.message.error ? theme.text.muted : local.agent.color(props.message.agent) }}>
             {Locale.titlecase(props.message.agent)}
@@ -2706,6 +2682,17 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
             <span style={{ fg: theme.text.muted }}> · interrupted</span>
           </Show>
         </text>
+        {/* A control, not reply text, so mouse selections skip it. */}
+        <Show when={props.message.time.completed !== undefined && config.data.mouse}>
+          <text
+            fg={theme.text.action.secondary.base}
+            flexShrink={0}
+            selectable={false}
+            {...copyClick(() => void copyReply(ctx.sessionID, props.message.id))}
+          >
+            {" [Copy]"}
+          </text>
+        </Show>
       </box>
     </>
   )
@@ -2896,26 +2883,21 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
       </box>
       {/* Find counts what markdown shows, so it needs a folded summary mounted too. */}
       <Show when={content() && (expanded() || ctx.find.pattern())}>
-        <CompactionBody
-          messageID={props.message.id}
-          content={content()}
-          streaming={status() === "running"}
-          visible={expanded()}
-        />
+        <CompactionBody message={props.message} content={content()} visible={expanded()} />
       </Show>
     </box>
   )
 }
 
 // Links, math and Find paint the markdown they mount with, so they mount again when a summary opens.
-function CompactionBody(props: { messageID: string; content: string; streaming: boolean; visible: boolean }) {
+function CompactionBody(props: { message: SessionMessageCompaction; content: string; visible: boolean }) {
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
-  const plugins = usePlugin()
+  const renderBlock = useReplyBlocks(() => props.message.status === "completed")
   const links = useSessionLinks()
   const math = useInlineMath()
-  const find = useFindHighlight(() => ({ messageID: props.messageID, partID: "message", text: props.content }))
+  const find = useFindHighlight(() => ({ messageID: props.message.id, partID: "message", text: props.content }))
   return (
     <box visible={props.visible} paddingTop={1} paddingLeft={3}>
       <markdown
@@ -2925,8 +2907,8 @@ function CompactionBody(props: { messageID: string; content: string; streaming: 
           find(renderable)
         }}
         syntaxStyle={syntax()}
-        renderBlock={plugins.markdown()}
-        streaming={props.streaming}
+        renderBlock={renderBlock()}
+        streaming={props.message.status === "running"}
         content={props.content}
         tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
         conceal={ctx.markdownMode() === "rendered"}

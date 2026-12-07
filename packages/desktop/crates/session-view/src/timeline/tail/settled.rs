@@ -1,6 +1,6 @@
 //! Settled turn footers (`settled_tail`) and shared footer widgets for `TurnTail` / `TurnFooter`.
 
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::{Message, Transcript};
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{El, Tx, row, text};
 
@@ -142,39 +142,6 @@ fn copy_press<S: TimelineHost>(p: &Pal, button: El, session: &str, id: &str, don
         .focus_inset(p).hover(p.hover).press(p.pressed)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if s.line_hold().is_draining(&session, &id) || s.working_state().waiting_for_reply(&session, &id) { return; }
-            let copied = s
-                .with_transcript(&session, |t| {
-                    t.messages.iter().find(|m| m.id() == id).and_then(|m| match m {
-                        Message::Assistant(a) => {
-                            let (count, bytes) = a.parts.iter().fold((0usize, 0usize), |(n, len), part| match part {
-                                Part::Text { text } => (n + 1, len.saturating_add(text.len())),
-                                _ => (n, len),
-                            });
-                            let mut texts = a.parts.iter().filter_map(|part| match part {
-                                Part::Text { text } => Some(text),
-                                _ => None,
-                            });
-                            let out = if count <= 1 {
-                                texts.next().map_or_else(String::new, |text| text.as_cow().into_owned())
-                            } else {
-                                let mut out = String::with_capacity(bytes.saturating_add((count - 1).saturating_mul(2)));
-                                for (idx, text) in texts.enumerate() {
-                                    if idx > 0 {
-                                        out.push_str("\n\n");
-                                    }
-                                    out.push_str(&text.as_cow());
-                                }
-                                out
-                            };
-                            Some(out)
-                        }
-                        _ => None,
-                    })
-                })
-                .flatten();
-            if let Some(body) = copied {
-                tx.copy(body);
-                crate::copied::mark_copied(s, format!("copy-{id}"), tx);
-            }
+            s.copy_reply(&session, Some(&id), Some(format!("copy-{id}")), tx);
         })
 }

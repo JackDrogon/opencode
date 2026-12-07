@@ -342,6 +342,17 @@ impl Feature<App> for HistoryFeature {
             .bind_id(Bind::MessageNext.id())
             .when(|s| s.active_session_id().is_some()),
         );
+        builder.add_command(
+            CommandEntry::<App>::new(
+                "messages.copy",
+                "Copy last reply",
+                crate::commands::order::COPY_REPLY,
+                super::reply_copy::copy_last,
+            )
+            .slash("copy")
+            .section("session")
+            .when(|s| s.active_session_id().is_some()),
+        );
         builder.register_overlay(
             OverlayRegistration::<App>::new(crate::fork::FORK_OVERLAY_ID)
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {

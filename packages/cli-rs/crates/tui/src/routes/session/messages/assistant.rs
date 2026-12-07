@@ -3,6 +3,7 @@
 use opencode_api::generated::{AbsolutePath, LocationRef, SessionMessageAssistant, SessionMessageAssistantText};
 use opentui::widget::Markdown;
 
+use super::super::copy::Tables;
 use super::super::find::FindPartId;
 use super::super::find_view::FindMarkdown;
 use super::images::Images;
@@ -18,6 +19,7 @@ pub struct TextPart {
     _links: Rc<Links>,
     /// Hook-free until the text first may hold inline math or a session ID.
     find: FindMarkdown,
+    tables: Tables,
     streaming: Cell<bool>,
     /// The videos the text names, under it, while the transcript shows media.
     images: Images,
@@ -34,6 +36,7 @@ impl TextPart {
             opencode_tui_ui::markdown::view_without_hook(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
         let links = session_links::clicks(cx.tui, &markdown);
         let body = View::new(cx.app).padding_edge(Edge::Left, 3).shrink(0.0).child(&markdown);
+        let tables = Tables::new(&body, &markdown);
         let images = Images::new(cx, 3);
         let root = View::new(cx.app).column().shrink(0.0).child(&body).child(images.root());
         let (key, events) = (Rc::new(Cell::new(None)), cx.events.clone());
@@ -48,6 +51,7 @@ impl TextPart {
             markdown,
             _links: links,
             find: FindMarkdown::hook_free(),
+            tables,
             streaming: Cell::new(true),
             images,
             asked: RefCell::default(),
@@ -93,6 +97,7 @@ impl TextPart {
             return;
         }
         self.find.sync(cx, &self.markdown, &self._links, &message.id.0, FindPartId::Text(ordinal), text);
+        self.tables.sync(cx, text, message.time.completed.is_some());
     }
 
     fn show(
@@ -118,6 +123,7 @@ impl TextPart {
                 self.markdown.streaming(streaming);
             }
             self.find.sync(cx, &self.markdown, &self._links, &message.id.0, FindPartId::Text(ordinal), text);
+            self.tables.sync(cx, text, !streaming);
             return;
         }
         // Content goes in before streaming ends, so completion keeps the final tokens.
@@ -128,6 +134,7 @@ impl TextPart {
         if !text.is_empty() {
             self.find.sync(cx, &self.markdown, &self._links, &message.id.0, FindPartId::Text(ordinal), text);
         }
+        self.tables.sync(cx, text, !streaming);
         self.show_media(cx, message, ordinal);
     }
 

@@ -379,7 +379,83 @@ pub fn compare_checkpoint(checkpoint: &Checkpoint, actual: Fixture) -> Result<Ch
     apply_masks(&mut expected, &checkpoint.masks)?;
     let mut actual = actual;
     apply_masks(&mut actual, &checkpoint.masks)?;
-    Ok(CheckpointResult { comparison: compare(&expected, &actual), actual: actual.to_json() })
+    let actual_json = actual.to_json();
+    restore_reply_copy_blanks(&checkpoint.fixture, &mut expected, &mut actual)?;
+    Ok(CheckpointResult { comparison: compare(&expected, &actual), actual: actual_json })
+}
+
+const COPY_SUFFIX: [&str; 7] = [" ", "[", "C", "o", "p", "y", "]"];
+
+fn restore_reply_copy_blanks(name: &str, expected: &mut Fixture, actual: &mut Fixture) -> Result<(), String> {
+    // These checkpoints already allow a shifted or occluded reply footer. Check the new suffix on each side
+    // before restoring its own trailing blanks, so it neither consumes nor expands the existing allowance.
+    let (x, ts_y, rust_y, rust_dimmed_separator) = match name {
+        "E.6b/message-actions/filtered" => (33, None, Some(7), true),
+        "E.6b/message-actions/closed" => (33, Some(8), Some(7), false),
+        "E.13b/child-permission/prompted" | "E.13b/child-permission/composer" => (34, Some(8), Some(10), false),
+        "E.13b/composer/session"
+        | "E.13b/composer/child"
+        | "E.13b/composer/parent"
+        | "E.13b/composer/output-closed"
+        | "E.13b/composer/closed"
+        | "E.13b/composer/typed"
+        | "E.13b/scripts/session" => (34, Some(8), None, false),
+        "P.2/mermaid-opens/open" => (34, Some(13), Some(12), false),
+        "P.2/latex-opens/open" => (34, Some(11), Some(10), false),
+        "P.2/fence-margin/open" => (34, Some(28), Some(24), false),
+        "P.2/inline-math/open" => (34, Some(21), Some(19), false),
+        _ => return Ok(()),
+    };
+    let ts_suffix = checked_copy_suffix(expected, x, ts_y, false).map_err(|error| format!("{name} TS: {error}"))?;
+    let rust_suffix = checked_copy_suffix(actual, x, rust_y, rust_dimmed_separator)
+        .map_err(|error| format!("{name} Rust: {error}"))?;
+    for (fixture, suffix) in [(expected, ts_suffix), (actual, rust_suffix)] {
+        if let Some((y, blank)) = suffix {
+            for column in x..x + COPY_SUFFIX.len() {
+                *fixture.cell_mut(column as u32, y).expect("verified suffix") = blank.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn checked_copy_suffix(
+    fixture: &Fixture,
+    x: usize,
+    y: Option<u32>,
+    dimmed_separator: bool,
+) -> Result<Option<(u32, Cell)>, String> {
+    // Search for the label without its separator so a stray or malformed copy label still counts.
+    let label = &COPY_SUFFIX[1..];
+    let positions: Vec<_> = (0..fixture.height)
+        .flat_map(|y| {
+            fixture.row(y).windows(label.len()).enumerate().filter_map(move |(column, cells)| {
+                cells.iter().map(|cell| cell.symbol.as_str()).eq(label.iter().copied()).then_some((column, y))
+            })
+        })
+        .collect();
+    let expected = y.map(|y| (x + 1, y));
+    if positions != expected.as_slice() {
+        return Err(format!("expected [Copy] label at {expected:?}, found {positions:?}"));
+    }
+    let Some(y) = y else { return Ok(None) };
+    let row = fixture.row(y);
+    let end = x + COPY_SUFFIX.len();
+    let blank = row
+        .get(end)
+        .filter(|cell| cell.symbol == COPY_SUFFIX[0])
+        .ok_or_else(|| format!("expected trailing blank after [Copy] at ({end}, {y})"))?;
+    if row[x].symbol != COPY_SUFFIX[0] {
+        return Err(format!("expected [Copy] separator at ({x}, {y})"));
+    }
+    let style = |cell: &Cell| (cell.fg, cell.bg, cell.attributes);
+    for (offset, cell) in row[x..end].iter().enumerate() {
+        let reference = if offset == 0 && dimmed_separator { blank } else { &row[x - 1] };
+        if style(cell) != style(reference) {
+            return Err(format!("wrong [Copy] style at ({}, {y})", x + offset));
+        }
+    }
+    Ok(Some((y, blank.clone())))
 }
 
 /// Whether `parity/deviations/<name>.md` exists.
@@ -514,6 +590,69 @@ mod tests {
         assert!(!allows(&[deviation(2, true)], &comparison));
         assert!(allows(&[deviation(1, true), deviation(1, false)], &comparison));
         assert!(allows(&[], &compare(&expected, &expected)));
+    }
+
+    #[test]
+    fn reply_copy_suffix_requires_exact_text_position_and_style() {
+        let mut valid = grid(&["s [Copy]    ", "            "]);
+        let dimmed = Color::rgba(53, 53, 53, 255);
+        valid.cell_mut(0, 0).unwrap().fg = dimmed;
+        for x in 2..8 {
+            valid.cell_mut(x, 0).unwrap().fg = dimmed;
+        }
+        assert!(checked_copy_suffix(&valid, 1, Some(0), true).is_ok());
+        assert!(checked_copy_suffix(&valid, 1, None, true).is_err());
+
+        for rows in [
+            ["s           ", "            "], // absent
+            ["s [CopY]    ", "            "], // wrong label
+            ["s [Copy]    ", "X[Copy]     "], // duplicate without a separator
+            ["s  [Copy]   ", "            "], // wrong column
+            ["s           ", "s [Copy]    "], // wrong row
+            ["sX[Copy]    ", "            "], // wrong separator
+        ] {
+            assert!(checked_copy_suffix(&grid(&rows), 1, Some(0), true).is_err(), "{rows:?}");
+        }
+        let mut wrong_separator_style = valid.clone();
+        wrong_separator_style.cell_mut(1, 0).unwrap().fg = dimmed;
+        assert!(checked_copy_suffix(&wrong_separator_style, 1, Some(0), true).is_err());
+        valid.cell_mut(4, 0).unwrap().attributes = Attributes::BOLD;
+        assert!(checked_copy_suffix(&valid, 1, Some(0), true).is_err());
+    }
+
+    #[test]
+    fn shifted_reply_copy_suffix_preserves_non_suffix_differences_and_actual_json() {
+        let checkpoint = Checkpoint {
+            checkpoint: "open".into(),
+            until: None,
+            masks: vec![],
+            deviation: vec![],
+            fixture: "P.2/inline-math/open".into(),
+        };
+        let mut expected = Fixture::load(fixtures_dir().join("P.2/inline-math/open.json")).unwrap();
+        let mut actual = expected.clone();
+        let blank = expected.cell(41, 21).unwrap().clone();
+        let duration = expected.cell(33, 21).unwrap().clone();
+        for x in 34..41 {
+            *expected.cell_mut(x, 21).unwrap() = blank.clone();
+            *actual.cell_mut(x, 21).unwrap() = blank.clone();
+            *actual.cell_mut(x, 19).unwrap() = blank.clone();
+        }
+        // The actual suffix covers cells where TS has text, and the actual side still differs on the TS suffix row.
+        *actual.cell_mut(33, 19).unwrap() = duration.clone();
+        actual.cell_mut(35, 21).unwrap().symbol = "X".into();
+        let before_suffix = compare(&expected, &actual);
+        assert!(before_suffix.differences.contains(&(35, 19)));
+        assert!(before_suffix.differences.contains(&(35, 21)));
+
+        for (x, symbol) in (34..41).zip(" [Copy]".chars()) {
+            *actual.cell_mut(x, 19).unwrap() = Cell { symbol: symbol.to_string(), ..duration.clone() };
+        }
+        let actual_json = actual.to_json();
+        let result = compare_checkpoint(&checkpoint, actual).unwrap();
+        assert_eq!(result.comparison.differences, before_suffix.differences);
+        assert_eq!(result.comparison.text_differences(), before_suffix.text_differences());
+        assert_eq!(result.actual, actual_json);
     }
 
     #[test]

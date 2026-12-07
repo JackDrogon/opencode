@@ -327,6 +327,15 @@ pub fn hyperlinks(app: &App) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedMarkdown {
     pub blocks: Vec<ShownBlock>,
+    pub tables: Vec<TopLevelTable>,
+}
+
+/// A rendered top-level table and its unmodified Markdown source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopLevelTable {
+    pub block: usize,
+    pub source: Range<usize>,
+    pub columns: usize,
 }
 
 /// Reusable handle to OpenTUI's native Markdown engine (`ot_markdown_*`) for extracting the exact
@@ -377,8 +386,16 @@ impl MarkdownParser {
         let mut top_count = 0usize;
         let mut block_top = Vec::with_capacity(blocks.len());
         let mut table_rows = vec![0usize; blocks.len()];
+        let mut tables = Vec::new();
         for block in &blocks {
             if block.parent_index == u32::MAX {
+                if u32::from(block.kind) == sys::OT_MD_TABLE {
+                    tables.push(TopLevelTable {
+                        block: top_count,
+                        source: block.source_start_byte as usize..block.source_end_byte as usize,
+                        columns: block.number as usize,
+                    });
+                }
                 block_top.push(top_count);
                 top_count += 1;
             } else {
@@ -452,7 +469,7 @@ impl MarkdownParser {
                 _ => {}
             }
         }
-        ParsedMarkdown { blocks: shown }
+        ParsedMarkdown { blocks: shown, tables }
     }
 }
 

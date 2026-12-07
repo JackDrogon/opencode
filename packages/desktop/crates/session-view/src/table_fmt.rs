@@ -17,6 +17,7 @@
 mod active_stream;
 mod open_table;
 mod stream_cache;
+pub(crate) mod copy;
 
 use std::ops::Range;
 

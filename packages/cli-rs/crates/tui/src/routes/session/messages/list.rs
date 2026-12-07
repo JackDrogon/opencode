@@ -60,6 +60,7 @@ pub struct ScrollAnchor {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct RowSettings {
     conceal: bool,
+    mouse: bool,
     tps: bool,
     timestamps: bool,
     turn_tokens: Option<TurnTokens>,
@@ -74,6 +75,7 @@ impl RowSettings {
         let session = config.info.session.clone().unwrap_or_default();
         Self {
             conceal: session.markdown.unwrap_or(MarkdownMode::Rendered) == MarkdownMode::Rendered,
+            mouse: config.mouse,
             tps: config.tps,
             timestamps: config.timestamps,
             turn_tokens: config
@@ -2329,6 +2331,7 @@ impl Inner {
             claims: &self.claims,
             events: Events(self.this.clone()),
             conceal: view.conceal,
+            mouse: view.mouse,
             hide_thinking: view.hide_thinking,
             groups: &self.groups,
             toggles: &self.toggles,
@@ -2846,18 +2849,8 @@ impl<'a> Visible<'a> {
         // A /btw side thread copies its parent's history for the model; only its own messages belong on screen.
         let offset = side_thread_notice_index(all).map_or(0, |notice| notice + 1);
         let own = &all[offset..];
-        let messages = match info.and_then(|info| info.revert.as_ref()) {
-            Some(revert) => {
-                let boundary = revert.message_id.as_str();
-                // IDs don't follow the transcript (queued prompts keep their admission ID, automation prompts are
-                // `msg_aut_*`), so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
-                let position = own.iter().position(|message| message.id() == boundary);
-                &own[..position
-                    .or_else(|| own.iter().position(|message| message.id() >= boundary))
-                    .unwrap_or(own.len())]
-            }
-            None => own,
-        };
+        let boundary = info.and_then(|info| info.revert.as_ref()).map(|revert| revert.message_id.as_str());
+        let messages = super::super::history::before_revert(own, boundary);
         let lookup = Messages { transcript: state.transcript(session), offset, visible: messages };
         Self { session, info, all, lookup }
     }
@@ -2993,6 +2986,7 @@ pub struct Context<'a> {
     pub claims: &'a ToolClaims,
     pub events: Events,
     pub conceal: bool,
+    pub mouse: bool,
     /// `session.thinking` is `hide`.
     pub hide_thinking: bool,
     pub groups: &'a Rc<grouping::Settings>,

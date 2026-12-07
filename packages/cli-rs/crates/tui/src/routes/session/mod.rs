@@ -1,6 +1,7 @@
 //! Session route: transcript, docks, prompts, and sidebar.
 
 pub mod actions;
+pub(crate) mod copy;
 pub mod find;
 pub mod find_view;
 pub mod form;

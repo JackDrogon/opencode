@@ -34,6 +34,7 @@ pub mod line_reveal;
 pub mod popover;
 pub mod question_row;
 pub mod recall;
+pub mod reply_copy;
 pub mod returning;
 pub mod run_state;
 pub mod session_chips;

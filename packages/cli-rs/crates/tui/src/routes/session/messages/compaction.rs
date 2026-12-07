@@ -6,6 +6,7 @@ use opencode_store::MessageKey;
 use opencode_tui_ui::motion::Spinner;
 use opentui::widget::Markdown;
 
+use super::super::copy::Tables;
 use super::super::find::{FindPartId, FindPartKey};
 use super::super::find_view::FindMarkdown;
 use super::super::grouping::{self, Header, HeaderColor};
@@ -31,6 +32,7 @@ pub struct Compaction {
     markdown: Markdown,
     _links: Rc<Links>,
     find: FindMarkdown,
+    tables: Tables,
     rendered: RefCell<Option<Rendered>>,
     stale: Cell<bool>,
 }
@@ -64,6 +66,7 @@ impl Compaction {
         let links = session_links::attach(cx.tui, &markdown, cx.renderers);
         let body =
             View::new(cx.app).padding_edge(Edge::Top, 1).padding_edge(Edge::Left, 3).visible(false).child(&markdown);
+        let tables = Tables::new(&body, &markdown);
         let line = View::new(cx.app).row().align_items(Align::Center).child(&left).child(&label).child(&right);
         let root = View::new(cx.app).column().shrink(0.0).child(&line).child(&body);
         let view = Rc::new(Self {
@@ -82,6 +85,7 @@ impl Compaction {
             markdown,
             _links: links,
             find: FindMarkdown::default(),
+            tables,
             rendered: RefCell::default(),
             stale: Cell::new(false),
         });
@@ -191,10 +195,12 @@ impl Compaction {
             still: cx.groups.quiet(),
         };
         self.markdown.conceal(cx.conceal);
+        let copy_tables = status == Status::Completed && !folded;
         if !self.stale.replace(false) && self.rendered.borrow().as_ref() == Some(&rendered) {
             if !rendered.content.is_empty() {
                 self.find.sync(cx, &self.markdown, &self._links, message_id, FindPartId::Message, &rendered.content);
             }
+            self.tables.sync(cx, &rendered.content, copy_tables);
             return;
         }
         let theme = cx.theme;
@@ -243,6 +249,7 @@ impl Compaction {
         if !rendered.content.is_empty() {
             self.find.sync(cx, &self.markdown, &self._links, message_id, FindPartId::Message, &rendered.content);
         }
+        self.tables.sync(cx, &rendered.content, copy_tables);
         *self.rendered.borrow_mut() = Some(rendered);
     }
 }

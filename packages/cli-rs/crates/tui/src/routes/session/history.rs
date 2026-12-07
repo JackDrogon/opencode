@@ -67,6 +67,18 @@ pub fn reaches_tail(state: &State, session: &SessionID) -> bool {
     !state.has_newer_messages(session)
 }
 
+/// Position of a staged revert in the delivered transcript. IDs do not sort in delivery order, so only use their
+/// order when the boundary is not loaded.
+pub fn before_revert<'a>(messages: &'a [SessionMessageInfo], boundary: Option<&str>) -> &'a [SessionMessageInfo] {
+    let Some(boundary) = boundary else { return messages };
+    let end = messages
+        .iter()
+        .position(|message| message.id() == boundary)
+        .or_else(|| messages.iter().position(|message| message.id() >= boundary))
+        .unwrap_or(messages.len());
+    &messages[..end]
+}
+
 /// The prompts waiting in the inbox of `session`, as the rows they show as at the tail, oldest first.
 pub fn pending_rows(state: &State, session: &SessionID) -> Vec<SessionMessageInfo> {
     state.pending(session).iter().filter_map(opencode_store::inbox::row).collect()
@@ -240,7 +252,7 @@ mod tests {
     use futures_util::FutureExt;
     use opencode_api::generated::SessionMessagesResponseCursor;
 
-    use super::super::actions::{prompt, reply};
+    use super::super::actions::prompt;
     use super::*;
     use crate::dialogs::timeline::{older_prompts, prompts};
 
@@ -289,19 +301,13 @@ mod tests {
         .unwrap()
     }
 
-    /// Undo's prompt, the reply `messages.copy` copies and the timeline's prompts, with only `history[loaded..]` loaded.
-    fn read(
-        history: &[SessionMessageInfo],
-        boundary: Option<&str>,
-        loaded: usize,
-    ) -> (Option<String>, Option<String>, Vec<Prompt>) {
+    /// Undo's prompt and the timeline's prompts, with only `history[loaded..]` loaded.
+    fn read(history: &[SessionMessageInfo], boundary: Option<&str>, loaded: usize) -> (Option<String>, Vec<Prompt>) {
         let (server, session) = (Server(history.to_vec()), SessionID("ses".to_owned()));
         let cursor = (loaded > 0).then(|| loaded.to_string());
         let scan =
             |pick| Scan::new(&history[loaded..], boundary, cursor.as_deref().map(|cursor| (cursor, false)), pick);
         let undo = scan(prompt).finish(&server, &session, Some(MessageListInputType::User), prompt);
-        let copy = Scan::new(&history[loaded..], boundary, cursor.as_deref().map(|cursor| (cursor, false)), reply)
-            .finish(&server, &session, None, reply);
         let timeline = match &cursor {
             Some(cursor) => {
                 older_prompts(&server, &session, Some((cursor.clone(), false)), prompts(&history[loaded..]))
@@ -312,7 +318,7 @@ mod tests {
             None => prompts(history),
         };
         let undo = undo.now_or_never().unwrap().unwrap().map(|user| user.id.0);
-        (undo, copy.now_or_never().unwrap().unwrap(), timeline)
+        (undo, timeline)
     }
 
     type Prompt = crate::dialogs::timeline::Prompt;

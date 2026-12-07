@@ -8,8 +8,8 @@ use opencode_api::generated::{
     ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, FileNotFoundError,
     MediaHash, MessageListInputType, ModelInfo, ModelRef, PromptAgentAttachment, PromptFileAttachment,
     PromptFileSource, PromptMention, PromptSkillAttachment, ProviderID, SessionBackgroundInput, SessionInboxCancelInput,
-    SessionInboxInfo, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction,
-    SessionMessageID, SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
+    SessionInboxInfo, SessionInfo, SessionInterruptInput, SessionMessageID, SessionMessageUser,
+    SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
 use opencode_store::location::Location;
 use opencode_tui_ui::keymap::Slash;
@@ -119,9 +119,7 @@ impl Inner {
             command("session.compact", "Compact session", Inner::compact).palette().slash(slash("compact", false)),
             command("session.undo", "Undo previous message", Inner::undo).palette().slash(slash("undo", false)),
             command("session.redo", "Redo", Inner::redo).palette().enabled(reverted).slash(slash("redo", false)),
-            command("messages.copy", "Copy last assistant message", Inner::copy_last)
-                .palette()
-                .slash(slash("copy", false)),
+            command("messages.copy", "Copy last reply", Inner::copy_last).palette().slash(slash("copy", false)),
             command("session.copy.id", "Copy session ID", Inner::copy_id).palette(),
             command("session.copy", "Copy session transcript", Inner::copy_transcript).palette(),
             command("session.export", "Export session transcript", Inner::export)
@@ -266,19 +264,11 @@ impl Inner {
         );
     }
 
-    /// `messages.copy`: the last reply's text, or the last completed compaction's summary.
+    /// `messages.copy`: copies the latest assistant message with visible text, even when it has scrolled out of the
+    /// held window.
     fn copy_last(&self, tui: &Tui, _: Option<&str>) {
-        let scan = tui.data.read(|state| Scan::of(state, &self.session, reply));
         tui.dialogs.clear();
-        history::answer(tui, &self.session, scan, None, reply, |tui, text| {
-            let message = match text {
-                None => Err("No assistant messages found"),
-                Some(text) if text.is_empty() => Err("No text content found in last assistant message"),
-                Some(text) if tui.app.copy_to_clipboard(&text) => Ok("Message copied to clipboard!"),
-                Some(_) => Err("Failed to copy to clipboard"),
-            };
-            toast(tui, message);
-        });
+        super::copy::reply(tui, &self.session, None);
     }
 
     fn copy_id(&self, tui: &Tui, _: Option<&str>) {
@@ -445,31 +435,6 @@ fn take_back_resolved(tui: &Tui, session: SessionID, id: SessionMessageID, promp
             }
         }),
     );
-}
-
-/// The text `messages.copy` copies from `message`: a reply's text, maybe empty, or a completed compaction's summary.
-pub(super) fn reply(message: &SessionMessageInfo) -> Option<String> {
-    match message {
-        SessionMessageInfo::Assistant(assistant) => Some(
-            assistant
-                .content
-                .iter()
-                .filter_map(|item| match item {
-                    SessionMessageAssistantContentItem::Text(text) => Some(text.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-                .trim()
-                .to_owned(),
-        ),
-        SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(compaction))
-            if !compaction.summary.trim().is_empty() =>
-        {
-            Some(compaction.summary.trim().to_owned())
-        }
-        _ => None,
-    }
 }
 
 /// Append the restored input to the composer or, when unmounted, to its saved draft.

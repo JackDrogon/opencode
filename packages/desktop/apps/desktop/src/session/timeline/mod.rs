@@ -7,6 +7,7 @@ pub mod genui;
 pub mod message_nav;
 pub mod permission;
 pub mod question;
+pub(crate) mod reply_copy;
 pub mod rewind;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shell_fold;

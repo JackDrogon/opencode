@@ -121,6 +121,7 @@ fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, 
                 CopyPromptSource::Inline { id, body } => (id.as_str(), Some(body.clone())),
             };
             if let Some(copied) = text {
+                crate::reply_copy::cancel_pending();
                 tx.copy(copied);
                 with_prefixed_key("copy-u-", id, |k| crate::copied::mark_copied_str(s, k, tx));
             }

@@ -84,6 +84,7 @@ pub struct Tui {
     /// The selected theme's name as the plugins last heard of it.
     theme_selected: RefCell<String>,
     pub(crate) session_links: crate::features::session_links::Registry,
+    pub(crate) reply_copy: crate::routes::session::copy::Copies,
     pub(crate) events: crate::features::events::Events,
     pub attention: crate::features::attention::notify::Attention,
     pub tabs: crate::tabs::Tabs,
@@ -688,6 +689,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         theme_scans: Cell::new(0),
         theme_selected: RefCell::default(),
         session_links: Default::default(),
+        reply_copy: Default::default(),
         events: Default::default(),
         attention: Default::default(),
         tabs: Default::default(),

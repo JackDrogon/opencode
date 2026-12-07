@@ -37,6 +37,10 @@ pub(crate) fn contains(s: &App, id: &str) -> bool {
     s.kernel.slots.try_untracked(&THREADS).is_some_and(|threads| threads.0.contains_key(id))
 }
 
+pub(crate) fn is_open(s: &App, id: &str) -> bool {
+    s.kernel.slots.try_untracked(&THREADS).is_some_and(|threads| matches!(threads.0.get(id), Some(Thread::Open { .. })))
+}
+
 pub(crate) fn refresh(s: &App, id: &str) {
     if contains(s, id) { s.kernel.slots.touch(&THREADS); }
 }
@@ -115,6 +119,11 @@ fn submit(s: &mut App, id: &str, stop: bool, tx: &mut Tx) {
     }
     let Some(edit) = editor(s, id) else { return };
     if edit.text.trim().is_empty() { return; }
+    if edit.text.trim() == "/copy" {
+        edit.replace_text("");
+        crate::session::timeline::reply_copy::copy(s, id, None, None, tx);
+        return;
+    }
     let words = edit.text.clone();
     write(s, id, Write::Sending(words));
     tx.scroll_to_y(format!("scroll-{id}"), f32::MAX);

@@ -194,6 +194,7 @@ fn run(recording: &Recording) -> (bool, String) {
     }
     let mut passed = true;
     let mut report = String::new();
+    let mut popup: Option<Fixture> = None;
     for (index, step) in recording.steps.iter().enumerate() {
         sockets.step.store(index, Ordering::SeqCst);
         match step {
@@ -227,16 +228,54 @@ fn run(recording: &Recording) -> (bool, String) {
             Step::Pty { .. } => {}
             Step::Checkpoint(checkpoint) => {
                 pad();
-                let checkpoint = &with_allowance(checkpoint, allowed);
+                let mut checkpoint = with_allowance(checkpoint, allowed);
+                // X04: tabs in the same popup dim the transcript, unlike TS's drawer. Check that backdrop
+                // exactly against the first tab instead of charging the same dimming to each tab again.
+                let backdrop = match checkpoint.fixture.as_str() {
+                    "E.13b/composer/shell" => 10,
+                    "E.13b/composer/terminals" => 9,
+                    _ => 0,
+                };
+                if backdrop > 0 {
+                    checkpoint.masks.push(app::Mask::Rect {
+                        x: 0,
+                        y: 0,
+                        width: u32::from(recording.width),
+                        height: backdrop,
+                        reason: "checked against the Subagents tab above the popup".to_owned(),
+                    });
+                }
                 let compare = |capture: Fixture| {
-                    app::compare_checkpoint(&footer_masked(checkpoint, &recording.scenario, &tui, &capture), capture)
+                    if backdrop > 0 {
+                        let first = popup.as_ref().expect("Subagents precedes the other tabs");
+                        let end = (capture.width * backdrop) as usize;
+                        if capture.cells[..end] != first.cells[..end] {
+                            return Err("the transcript behind the popup changed".to_owned());
+                        }
+                    }
+                    app::compare_checkpoint(&footer_masked(&checkpoint, &recording.scenario, &tui, &capture), capture)
                 };
                 let capture = settle(&app, &|| memory.in_flight(), checkpoint.until.as_deref(), |capture| {
                     compare(capture.clone()).is_ok_and(|result| {
                         result.comparison.is_equal() || app::allows(&checkpoint.deviation, &result.comparison)
                     })
                 });
-                let result = match compare(capture) {
+                let result = if checkpoint.fixture == "E.13b/composer/subagents" {
+                    let result = compare(capture.clone());
+                    popup = Some(capture);
+                    result
+                } else {
+                    compare(capture)
+                };
+                if recording.scenario == "E.13b/composer"
+                    && matches!(checkpoint.checkpoint.as_str(), "child" | "parent" | "shell" | "output" | "terminals")
+                    && let Some(target) = &checkpoint.until
+                    && !app.text().contains(target)
+                {
+                    passed = false;
+                    let _ = writeln!(report, "  {}: did not reach {target:?}", checkpoint.checkpoint);
+                }
+                let result = match result {
                     Ok(result) => result,
                     Err(error) => {
                         passed = false;
@@ -282,6 +321,10 @@ fn run(recording: &Recording) -> (bool, String) {
     let all: Vec<Sent> = log.iter().map(sent).collect();
     let unmatched: Vec<Sent> = log.iter().filter(|logged| logged.unmatched).map(sent).collect();
     let requests = app::compare_requests(recording, &all, &unmatched);
+    // Discovery reads differ (X04), but Ctrl+D on Shell must send the recorded DELETE.
+    if recording.scenario == "E.13b/composer" && requests.writes_differ.is_some() {
+        passed = false;
+    }
     let deviation: Vec<String> = recording.deviation.iter().cloned().collect();
     let (ok, line) = verdict(requests.is_equal(), !deviation.is_empty(), &deviation);
     passed &= ok;

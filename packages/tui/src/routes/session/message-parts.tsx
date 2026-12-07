@@ -13,7 +13,7 @@ import { Spinner } from "../../component/spinner"
 import { useMedia } from "../../context/media"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
-import { useOptionalPlugin, usePlugin } from "../../plugin/context"
+import { useOptionalPlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
 import { inPart } from "./gallery"
@@ -24,6 +24,7 @@ import { useSessionLinks } from "../../ui/session-link"
 import { createInlineMath, useInlineMath } from "../../ui/inline-math"
 import { useFindHighlight } from "./find-view"
 import { ActivityTimestamp, reasoningEndTime } from "./activity-timestamp"
+import { useReplyBlocks } from "./copy-actions"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -219,7 +220,6 @@ export function TextPart(props: {
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
-  const plugins = usePlugin()
   const links = useSessionLinks()
   const math = useInlineMath()
   const find = useFindHighlight(() => ({
@@ -227,6 +227,7 @@ export function TextPart(props: {
     partID: props.partID,
     text: props.part.text.trim(),
   }))
+  const renderBlock = useReplyBlocks(() => props.message.time.completed !== undefined)
   return (
     <Show when={props.part.text.trim()}>
       <box paddingLeft={3} flexShrink={0}>
@@ -238,7 +239,7 @@ export function TextPart(props: {
             find(renderable)
           }}
           syntaxStyle={syntax()}
-          renderBlock={plugins.markdown()}
+          renderBlock={renderBlock()}
           content={props.part.text.trim()}
           // The text is final once the provider response ends, even while tools in the same step still run.
           streaming={props.message.time.streamed === undefined && props.message.time.completed === undefined}

@@ -282,6 +282,12 @@ impl session_view::TimelineHost for App {
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         rune::Tracked::untracked(&self.transcripts).get(session)
     }
+    fn copy_reply(&mut self, session: &str, message: Option<&str>, tick: Option<String>, tx: &mut Tx) {
+        crate::session::timeline::reply_copy::copy(self, session, message, tick, tx);
+    }
+    fn copy_feedback(&mut self, feedback: session_view::reply_copy::CopyFeedback, _tx: &mut Tx) {
+        crate::session::timeline::reply_copy::feedback(self, feedback);
+    }
     fn transcript_version(&self, session: &str) -> Option<u64> {
         Some(self.own_transcript_version(session))
     }

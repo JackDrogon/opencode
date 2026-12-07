@@ -8,7 +8,7 @@ use rune::{El, SelectionChange, TextHighlight, Tx};
 use rune_knobs::Knobs;
 
 use crate::{
-    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, images, jump, line_reveal, media, palette, run_state, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
+    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, images, jump, line_reveal, media, palette, reply_copy, run_state, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
 };
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
@@ -90,6 +90,9 @@ pub trait TimelineHost: Sized + 'static {
     fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
         Self::transcript(self, session).map(f)
     }
+    /// Copy this reply, or the latest; paging hosts can resolve older history off the view.
+    fn copy_reply(&mut self, session: &str, message: Option<&str>, tick: Option<String>, tx: &mut Tx) { reply_copy::copy_loaded(self, session, message, tick, tx); }
+    fn copy_feedback(&mut self, _feedback: reply_copy::CopyFeedback, _tx: &mut Tx) {}
     /// A number that moves whenever session `session`'s transcript may have changed (a
     /// `Tracked` cell's version), so the timeline keeps its projection while it holds. `None`,
     /// the default: the host can't say, and the timeline projects its rows on every build.

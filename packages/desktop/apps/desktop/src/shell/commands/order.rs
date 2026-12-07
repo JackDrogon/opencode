@@ -65,6 +65,7 @@ pub const SESSION_TIMESTAMPS: u16 = 285;
 pub const COPY_SESSION_MARKDOWN: u16 = 287;
 pub const MESSAGE_PREVIOUS: u16 = 290;
 pub const MESSAGE_NEXT: u16 = 300;
+pub const COPY_REPLY: u16 = 305;
 pub const MODEL: u16 = 310;
 pub const VARIANT: u16 = 320;
 pub const MODEL_PRESET_1: u16 = 321;
