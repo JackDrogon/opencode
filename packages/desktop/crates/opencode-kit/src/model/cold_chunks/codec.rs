@@ -12,7 +12,7 @@ use crate::model::preview::{
     read_tokens, write_files, write_model, write_tokens,
 };
 use crate::model::{
-    Assistant, AssistantCold, Compaction, CompactionStatus, Finished, Message, Notice, NoticeKind,
+    Assistant, AssistantCold, AssistantFinish, Compaction, CompactionStatus, Finished, Message, Notice, NoticeKind,
     OptTimestamp, Outcome, PackedTokens, Part, Parts, ProseText, ReasoningText, Retry, ShellFinished, StepError, TextPhase,
     ToolPart, ToolPayload, ToolStatus, intern_agent, intern_tool_name,
 };
@@ -137,7 +137,7 @@ pub(in crate::model) fn read_compaction(r: &mut R<'_>, strict: bool) -> Option<C
 }
 
 pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_cold: bool) {
-    let Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold } = a;
+    let Assistant { id, completed, finish, parts, cost, tokens, created, first_token, streamed, model, agent, cold } = a;
     let empty_cold;
     let AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: _ } = match cold.as_deref() {
         Some(c) => c,
@@ -162,6 +162,7 @@ pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_
     w.i(*created); w.oi(first_token.get()); w.oi(streamed.get());
     write_model(w, model.as_deref()); w.os(agent.as_deref());
     w.n(changed.len()); for c in changed { w.s(c); }
+    w.b(*finish == AssistantFinish::Answer);
 }
 
 pub(in crate::model) fn read_assistant_core(
@@ -197,9 +198,14 @@ pub(in crate::model) fn read_assistant_core(
         read_model(r)?, opt_str_slice(r)?.map(intern_agent),
     );
     let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
+    let finish = if preview_version.is_none_or(|v| v >= 9) && r.b()? {
+        AssistantFinish::Answer
+    } else {
+        AssistantFinish::Other
+    };
     let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
     let tokens = PackedTokens::pack_with_cold(raw_tokens, &mut cold);
-    Some(Assistant { id, completed, parts, cost, tokens, created, first_token, streamed, model, agent, cold: Assistant::box_cold(cold) })
+    Some(Assistant { id, completed, finish, parts, cost, tokens, created, first_token, streamed, model, agent, cold: Assistant::box_cold(cold) })
 }
 
 fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
@@ -207,12 +213,13 @@ fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
         Part::Text { text } => { w.push(0); w.prose(text); }
         Part::Reasoning { text, started, completed } => { w.push(1); w.reasoning(text); w.i(*started); w.oi(completed.get()); }
         Part::Tool(tool) => {
-            let ToolPart { id, name, payload, files, status } = &**tool;
+            let ToolPart { id, name, payload, files, status, completed } = &**tool;
             w.push(2); w.s(id); w.s(name);
             w.push(match status { ToolStatus::Pending => 0, ToolStatus::Running => 1, ToolStatus::Completed => 2, ToolStatus::Error => 3 });
             if !lossless_cold { w.s(&tool.title()); }
             write_files(w, files.as_deref().unwrap_or(&[]), (!lossless_cold).then_some(INLINE_MAX));
             payload.write_preview(w);
+            w.oi(completed.get());
         }
     }
 }
@@ -259,7 +266,7 @@ fn read_part_core(
                     let (files, mut payload) = read_legacy_tool_payload(r, &name)?;
                     if settled { payload.compress_settled(); }
                     let files = (!files.is_empty()).then(|| files.into_boxed_slice());
-                    return Some(Part::Tool(Box::new(ToolPart { id, name, payload, files, status })));
+                    return Some(Part::Tool(Box::new(ToolPart { id, name, payload, files, status, completed: OptTimestamp::NONE })));
                 }
             }
             let files = read_files(r)?;
@@ -268,8 +275,9 @@ fn read_part_core(
                 opt_str_slice(r)?, opt_str_slice(r)?, opt_str_slice(r)?, r.oi()?,
             );
             let payload = ToolPayload::from_preview_borrowed(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
+            let completed = if preview_version.is_none_or(|v| v >= 9) { OptTimestamp::from_option(r.oi()?) } else { OptTimestamp::NONE };
             let files = (!files.is_empty()).then(|| files.into_boxed_slice());
-            Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
+            Part::Tool(Box::new(ToolPart { id, name, payload, files, status, completed }))
         }
         _ => return None,
     })

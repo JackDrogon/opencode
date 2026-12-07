@@ -433,6 +433,10 @@ impl session_view::TimelineHost for App {
     fn transcript_media(&self) -> bool {
         self.settings.transcript_media()
     }
+
+    fn transcript_timestamps(&self) -> bool {
+        self.settings.timestamps
+    }
     fn sources_enabled(&self) -> bool {
         self.settings.sources()
     }

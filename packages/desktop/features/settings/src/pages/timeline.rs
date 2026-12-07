@@ -93,6 +93,9 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     timeline_switch("settings-scroll-to-bottom-on-submit", "scroll-to-bottom-on-submit-switch", key!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"), key!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"), |s| s.scroll_to_bottom_on_submit, |x, on| x.scroll_to_bottom_on_submit = on)
         .keywords("scroll bottom jump submit send stay in place")
         .label_static(),
+    timeline_switch("settings-transcript-timestamps", "transcript-timestamps-switch", key!("rune.settings.timeline.row.timestamps.title"), key!("rune.settings.timeline.row.timestamps.description"), |s| s.timestamps, |x, on| x.timestamps = on)
+        .keywords("timestamps time date clock activity completed")
+        .label_static(),
     timeline_switch("settings-smooth-timeline", "smooth-timeline-switch", key!("rune.settings.experimental.row.smoothTimeline.title"), key!("rune.settings.experimental.row.smoothTimeline.description"), Settings::smooth_timeline, |x, on| x.smooth_timeline = Some(on))
         .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
         .keywords("motion animation pending working queue steer tray delivery"),

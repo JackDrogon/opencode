@@ -276,6 +276,7 @@ pub trait TimelineHost: Sized + 'static {
     fn reply_link_menu(&mut self, _url: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool { false }
     /// Settings › Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     fn transcript_media(&self) -> bool { false }
+    fn transcript_timestamps(&self) -> bool { false }
     fn sources_enabled(&self) -> bool { self.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5 }
     fn reply_video_source(&self, _session: &str, _url: &str) -> Option<String> { None }
     /// Borrow the playing timeline clip for the host's full-screen viewer.

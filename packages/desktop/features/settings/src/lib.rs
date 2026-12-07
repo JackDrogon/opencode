@@ -108,6 +108,8 @@ pub struct Settings {
     pub new_code_mode_timeline: Option<bool>,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     pub transcript_media: Option<bool>,
+    /// Full timestamps in the session transcript (`session.timestamps`).
+    pub timestamps: bool,
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
     /// Roles page for assigning models to subagents and background tasks.
     pub model_roles: Option<bool>,
@@ -225,6 +227,7 @@ impl Default for Settings {
             snooze_tabs: None,
             new_code_mode_timeline: None,
             transcript_media: None,
+            timestamps: false,
             model_roles: None,
             timeline_tiles: None,
             sources: None,
@@ -337,6 +340,7 @@ impl Settings {
         m.insert("keybinds".into(), json!(self.keybinds));
         m.insert("keepScreenActive".into(), json!(self.keep_screen_active));
         m.insert("timelineDetail".into(), self.timeline_detail.to_json());
+        m.insert("session".into(), json!({ "timestamps": self.timestamps }));
         m.insert("timelineWidth".into(), json!(self.timeline_width.name()));
         m.insert("backgroundActivity".into(), json!(self.background_activity.name()));
         m.insert("showTurnDiffs".into(), json!(self.turn_diffs));
@@ -381,6 +385,7 @@ impl Settings {
             snooze_tabs: v["snoozeTabs"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             transcript_media: v["transcriptMedia"].as_bool(),
+            timestamps: v["session"]["timestamps"].as_bool().unwrap_or(false),
             model_roles: v["modelRoles"].as_bool(),
             timeline_tiles: v["timelineTiles"].as_bool(),
             sources: v["sources"].as_bool(),
@@ -693,6 +698,20 @@ pub fn set_show_agent(host: &mut dyn SettingsHost, on: bool) { change_settings(h
 
 pub fn set_fold_user(host: &mut dyn SettingsHost, on: bool) { change_settings(host, |s| s.fold_user = on); }
 
+pub fn toggle_timestamps(host: &mut dyn SettingsHost) {
+    // Another window can change the preference before this window sees the update.
+    let timestamps = if host.persists() {
+        let mut draft = load();
+        draft.timestamps = !draft.timestamps;
+        save(&draft);
+        draft.timestamps
+    } else {
+        !host.settings().timestamps
+    };
+    host.settings_mut().timestamps = timestamps;
+    host.on_settings_changed();
+}
+
 pub fn set_scheme(host: &mut dyn SettingsHost, scheme: Scheme, tx: &mut Tx) {
     tx.instant();
     change_settings(host, |s| s.scheme = scheme);
@@ -705,19 +724,12 @@ pub fn set_terminal_placement(host: &mut dyn SettingsHost, placement: DockPlacem
 }
 
 fn parse_keybinds(v: &Value) -> BTreeMap<String, String> {
-    let Some(map) = v.as_object() else {
-        return BTreeMap::new();
-    };
+    let Some(map) = v.as_object() else { return BTreeMap::new() };
     map.iter()
         .filter_map(|(k, val)| {
-            let key = k.trim();
-            let spec = val.as_str()?.trim();
-            let valid = !key.is_empty()
-                && !spec.is_empty()
-                && key.len() <= 128
-                && spec.len() <= 256
-                && !key.chars().any(char::is_control)
-                && !spec.chars().any(char::is_control);
+            let (key, spec) = (k.trim(), val.as_str()?.trim());
+            let valid = !key.is_empty() && !spec.is_empty() && key.len() <= 128 && spec.len() <= 256
+                && !key.chars().any(char::is_control) && !spec.chars().any(char::is_control);
             valid.then(|| (key.to_owned(), spec.to_owned()))
         })
         .collect()
@@ -726,9 +738,7 @@ fn parse_keybinds(v: &Value) -> BTreeMap<String, String> {
 /// Settings' keys: the shortcut being recorded takes every key; Escape steps back through
 /// search and then leaves; mod+f focuses the search (`settings.search.focus`).
 pub fn settings_key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !host.settings_open() {
-        return false;
-    }
+    if !host.settings_open() { return false; }
     if pages::shortcuts::key(host, ev, tx) || pages::filter_page_key(host, ev, tx) || search::key(host, ev, tx) {
         return true;
     }
@@ -736,9 +746,9 @@ pub fn settings_key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> 
         tx.instant();
         if matches!(host.settings_pages().page, pages::Page::Project(..)) {
             pages::open_page(host, pages::Page::Projects, tx);
-            return true;
+        } else {
+            back_to_app(host, tx);
         }
-        back_to_app(host, tx);
         return true;
     }
     false

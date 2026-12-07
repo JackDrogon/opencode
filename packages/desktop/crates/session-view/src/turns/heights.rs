@@ -429,6 +429,7 @@ fn file_run_height_in(
                     index,
                     file,
                     payload,
+                    ..
                 },
             ] = run
             {

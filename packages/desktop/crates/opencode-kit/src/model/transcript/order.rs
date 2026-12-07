@@ -281,3 +281,29 @@ pub(super) fn restamp_message(m: &mut Message) {
         _ => {}
     }
 }
+
+pub(super) fn insert_pos_merged(m: &Message, base: &[Message], pending: &[(usize, Message)], lower: usize, upper: usize) -> usize {
+    if pending.is_empty() { return insert_pos_between(m, base, lower, upper); }
+    let (low, mut at) = (lower.min(base.len()), upper.min(base.len()));
+    if at <= low { return low; }
+    let mt = own_created(m);
+    while at > low {
+        let idx = at - 1;
+        let ot = mt.and_then(|_| own_created(&base[idx]).or_else(|| effective_created_merged(base, pending, idx)));
+        let precedes = if let (Some(m_ts), Some(o_ts)) = (mt, ot) && m_ts != o_ts { m_ts < o_ts }
+        else { synthetic_family(m.id()) == synthetic_family(base[idx].id()) && m.id() < base[idx].id() };
+        if !precedes { break; }
+        at = idx;
+    }
+    at
+}
+
+fn effective_created_merged(base: &[Message], pending: &[(usize, Message)], idx: usize) -> Option<i64> {
+    let (mut b, mut p, mut steps) = (idx, pending.len(), PREDECESSOR_SCAN_LIMIT);
+    while steps > 0 {
+        let msg = if p > 0 && pending[p - 1].0 == b { p -= 1; &pending[p].1 } else if b > 0 { b -= 1; &base[b] } else { break };
+        steps -= 1;
+        if let Some(ts) = own_created(msg) { return Some(ts); }
+    }
+    None
+}

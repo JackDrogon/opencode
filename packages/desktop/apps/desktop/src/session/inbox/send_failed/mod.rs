@@ -666,6 +666,7 @@ pub(crate) mod fallback {
                 if !item.files.is_empty() { model::set_user_files(&item.id, item.files); }
                 if let Some(t) = s.transcripts.get_mut(sid) && !t.contains_id(&item.id) {
                     t.messages.push(Message::User { id: item.id, text: item.text.into() });
+                    t.bump_structural_rev();
                 }
                 true
             }

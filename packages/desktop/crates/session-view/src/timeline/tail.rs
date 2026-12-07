@@ -135,6 +135,16 @@ fn wrap_tail(lane: El, turn_media: Option<El>, extra: Vec<El>) -> El {
         .children((!extra.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(extra)))
 }
 
+pub(super) fn with_answer_time(p: &Pal, t: &Transcript, reply: Option<usize>, show: bool, tail: El) -> El {
+    if !show {
+        return tail;
+    }
+    match reply.and_then(|i| crate::timestamps::answer_time(t, i)) {
+        Some(ms) => col().w_full().child(crate::timestamps::row_at(p, ms)).child(tail),
+        None => tail,
+    }
+}
+
 fn render_turn_media<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usize) -> Option<El> {
     if !s.transcript_media() {
         return None;
@@ -304,6 +314,7 @@ mod ops {
         fn message_footer_version(&self) -> u64;
         fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El>;
         fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El>;
+        fn transcript_timestamps(&self) -> bool;
     }
 
     const _: Option<&dyn TailOps> = None;
@@ -346,6 +357,7 @@ mod ops {
         fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El> {
             render_turn_media(self, p, t, reply)
         }
+        fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
     }
 }
 
@@ -494,7 +506,9 @@ fn turn_tail_inner(
         turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else { Vec::new() };
     let media = reply.filter(|_| state.copy && !interrupted).and_then(|i| s.render_turn_media(p, t, i));
-    (wrap_tail(lane, media, plugin_footer), tail_fold)
+    let tail = wrap_tail(lane, media, plugin_footer);
+    let tail = with_answer_time(p, t, reply, s.transcript_timestamps() && state.copy && !live && !interrupted, tail);
+    (tail, tail_fold)
 }
 
 /// A wordless interruption replaces the status on its centre line, including

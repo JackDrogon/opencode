@@ -503,7 +503,7 @@ pub fn messages(host: &dyn ForkHost) -> Vec<ForkableMessage> {
     let transcript = host.transcript(session);
     let shown = transcript.map_or(0, |t| t.visible_len(revert));
     let (fetched, complete) = history::snapshot_for(host.fork(), session);
-    history::merged_messages(transcript, shown, revert, fetched, complete, opencode_i18n::system_locale())
+    history::merged_messages(transcript, shown, revert, fetched, complete)
 }
 
 /// `"Full session"` above the prompts, newest first, so a bare Enter forks the whole session

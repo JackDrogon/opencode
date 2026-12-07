@@ -414,14 +414,17 @@ fn collect_multi_thought_parts<'a>(
     let mut collected = Vec::with_capacity(steps.len());
     for st in steps {
         match st {
-            Step::Thought { body, took_ms, .. } => {
-                if took_ms.is_none() {
+            Step::Thought {
+                body, took_ms, end, ..
+            } => {
+                if end.is_none() {
                     any_unfinished = true;
                 }
                 sum = sum.zip(*took_ms).map(|(acc, ms)| acc + ms);
                 collected.push(ThoughtPart {
                     body,
-                    streaming: live && took_ms.is_none(),
+                    streaming: live && end.is_none(),
+                    completed: *end,
                 });
             }
             _ => {
@@ -446,6 +449,7 @@ pub(super) fn thoughts_in_row_in(
         index,
         body: first_body,
         took_ms: first_took,
+        end: first_end,
         ..
     }) = steps.first()
     else {
@@ -455,10 +459,11 @@ pub(super) fn thoughts_in_row_in(
     let (thinking, took, parts): (bool, Option<i64>, &[ThoughtPart]) = if steps.len() == 1 {
         single_part = [ThoughtPart {
             body: first_body,
-            streaming: live && first_took.is_none(),
+            streaming: live && first_end.is_none(),
+            completed: *first_end,
         }];
         (
-            thinking || (live && first_took.is_none()),
+            thinking || (live && first_end.is_none()),
             *first_took,
             &single_part,
         )
@@ -569,6 +574,7 @@ pub(in super::super) fn fill_script_changes<'a>(
             index,
             file,
             payload,
+            ..
         } => Some((*msg, *script, *index, *file, *payload)),
         _ => None,
     }));
@@ -604,6 +610,7 @@ pub(super) fn file_runs_in(
                     index,
                     file,
                     payload,
+                    ..
                 },
             ] = run
             {

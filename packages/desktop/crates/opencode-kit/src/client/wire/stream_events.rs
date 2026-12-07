@@ -197,6 +197,7 @@ impl PartLifecycleKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamPartLifecycle {
     pub kind: PartLifecycleKind,
+    pub event_created: Option<i64>,
     pub session_id: String,
     pub assistant_message_id: String,
     pub ordinal: Option<u64>,
@@ -366,6 +367,7 @@ impl ToolEventKind {
 /// needed by cross-session UI reactions.
 pub struct PreparedToolEvent {
     pub kind: ToolEventKind,
+    pub event_created: Option<i64>,
     pub session_id: String,
     pub assistant_message_id: String,
     pub id: String,

@@ -307,6 +307,18 @@ impl Feature<App> for HistoryFeature {
             .bind_id(Bind::JumpToMessage.id())
             .when(|s| s.active_session_id().is_some()),
         );
+        builder.add_command(
+            CommandEntry::<App>::new(
+                "session.toggle.timestamps",
+                "Show timestamps",
+                crate::commands::order::SESSION_TIMESTAMPS,
+                |s, _| opencode_feature_settings::toggle_timestamps(s),
+            )
+            .titled(|s| if s.settings.timestamps { "Hide timestamps".into() } else { "Show timestamps".into() })
+            .slash("timestamps")
+            .section("session")
+            .when(|s| s.active_session_id().is_some()),
+        );
         // `use-session-commands.tsx:636-653`: offered over any open session.
         builder.add_command(
             CommandEntry::<App>::from_key(

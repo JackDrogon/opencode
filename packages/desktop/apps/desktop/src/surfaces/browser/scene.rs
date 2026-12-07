@@ -88,6 +88,7 @@ fn browser_focus(s: &mut App) {
                         payload: ToolPayload::new("read", serde_json::json!({ "filePath": "src/components/Hero.tsx" }), serde_json::Value::Null),
                         files: None,
                         status: ToolStatus::Completed,
+                        completed: Default::default(),
                     })),
                     Part::Tool(Box::new(ToolPart {
                         id: "tool_focus_2".into(),
@@ -95,6 +96,7 @@ fn browser_focus(s: &mut App) {
                         payload: ToolPayload::new("edit", serde_json::json!({ "filePath": "src/styles/hero.css" }), serde_json::Value::Null),
                         files: None,
                         status: ToolStatus::Running,
+                        completed: Default::default(),
                     })),
                     Part::Text {
                         text: "I updated `.hero-title` tracking from `-0.015em` to **`-0.035em`** and tightened the line height to `1.04`.\n\nNext, I am adding a layered shadow on `.cta-pill` and checking hover contrast.".into(),

@@ -8,12 +8,14 @@ use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent, title
 
 use super::errors::StepError;
 use super::list::{Context, Switch};
+use super::timestamp::{ActivityTimestamp, final_answer_end};
 
 use crate::prelude::*;
 
 pub struct Footer {
     root: View,
     error: StepError,
+    timestamp: ActivityTimestamp,
     line_box: View,
     line: Text,
     rendered: RefCell<String>,
@@ -25,7 +27,7 @@ impl Footer {
         let line = Text::new(cx.app, "").wrap(WrapMode::Word);
         let line_box = View::new(cx.app).padding_edge(Edge::Left, 3).child(&line);
         let root = View::new(cx.app).column().shrink(0.0).child(error.root()).child(&line_box);
-        Self { root, error, line_box, line, rendered: RefCell::default() }
+        Self { root, error, timestamp: ActivityTimestamp::default(), line_box, line, rendered: RefCell::default() }
     }
 
     pub fn root(&self) -> &View {
@@ -43,6 +45,8 @@ impl Footer {
         let muted = Style::new().fg(theme.text.muted);
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
+        let end = if cx.timestamps { final_answer_end(message) } else { None };
+        self.timestamp.update(cx, &self.root, 1, end);
         if cx.groups.quiet() && !cx.groups.revealed.get() {
             // In Quiet only an error, a retry or an interruption keeps the footer's row, which says no more than that;
             // with the work revealed it shows in full.

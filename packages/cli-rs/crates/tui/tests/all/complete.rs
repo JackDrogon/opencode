@@ -187,6 +187,27 @@ fn slash_lists_commands_and_enter_runs_one_without_arguments() {
     assert!(setup.requests("POST", "/prompt").is_empty());
 }
 
+#[test]
+fn timestamps_slash_and_command_toggle_the_saved_preference() {
+    let setup = Setup::new();
+    let file = setup.home.path().join("config").join("cli.json");
+    let wait_for_setting = |enabled: bool| {
+        assert!(setup.app.wait_until(WAIT, || setup.tui.config().timestamps == enabled), "{}", setup.app.text());
+        let info = support::decode(&std::fs::read_to_string(&file).unwrap());
+        assert_eq!(info.session.unwrap().timestamps, Some(enabled));
+    };
+    assert!(!setup.tui.config().timestamps);
+    setup.app.type_text("/timestamps");
+    setup.wait_for("Show timestamps");
+    setup.app.press("return");
+    wait_for_setting(true);
+    setup.app.type_text("/timestamps");
+    setup.wait_for("Hide timestamps");
+    setup.app.press("escape");
+    setup.tui.keymap.dispatch("session.toggle.timestamps", None);
+    wait_for_setting(false);
+}
+
 /// Commands absent from this fixture's session route. `/find` needs the `session-find`
 /// experiment (`find::session_find_is_gated_by_experiment_and_opens_via_keybinds_and_slash`).
 const SLASH_ELSEWHERE: &[&str] = &["restart", "update", "highlights", "redo", "terminal", "find"];

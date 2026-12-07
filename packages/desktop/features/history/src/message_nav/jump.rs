@@ -19,7 +19,7 @@ use opencode_ui::dialog as dlg;
 use opencode_ui::popover::ViewportWindow;
 use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::widgets::{DialogSize, button, dialog_window};
-use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Transition, Tx, col, el, text};
+use rune::{Cx, El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, text};
 use rune_kit::ButtonVariant;
 use rune_kit::search::Fold;
 use rune_theme_opencode::icons as ic;
@@ -521,7 +521,7 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// When prompt `id` was sent: as read with it, else from its id's time.
-fn created(id: &str) -> i64 {
+pub(crate) fn created(id: &str) -> i64 {
     opencode_kit::model::user_created(id)
         .or_else(|| opencode_kit::mention::user_created(id))
         .or_else(|| {
@@ -683,35 +683,10 @@ fn on_retry(host: &mut dyn MessageNavHost, tx: &mut Tx) {
 
 // --- Display helpers ---
 
-/// `getRelativeTime` (`shell/time.ts`): "Just now", "5m ago", "3h ago", "2d ago", then the local
-/// date ("Nov 3", with its year when not this year's).
-fn relative_time(now: i64, then: i64) -> String {
-    let s = (now - then).div_euclid(1000);
-    let m = s.div_euclid(60);
-    let h = s.div_euclid(3600);
-    let d = s.div_euclid(86_400);
-    if s < 60 {
-        return opencode_i18n::t!("common.time.justNow").into();
-    }
-    if m < 60 {
-        return opencode_i18n::t!("common.time.minutesAgo.short", count = m);
-    }
-    if h < 24 {
-        return opencode_i18n::t!("common.time.hoursAgo.short", count = h);
-    }
-    if d < 7 {
-        return opencode_i18n::t!("common.time.daysAgo.short", count = d);
-    }
-    let (at, today) = (LocalTime::at(then), LocalTime::at(now));
-    let style = if at.year == today.year { opencode_i18n::date::Style::MonthDay } else { opencode_i18n::date::Style::MonthDayYear };
-    opencode_i18n::date::format(style, session_view::turn_errors::moment(at))
-}
-
-fn row_shell(p: &Pal, r: &Row, fold: &Fold, query: &str, is_active: bool, now_ms: i64) -> El {
+fn row_shell(p: &Pal, r: &Row, fold: &Fold, query: &str, is_active: bool) -> El {
     let at = r.prompt.created;
     let time = (at > 0).then(|| {
-        let full = opencode_i18n::date::format(opencode_i18n::date::Style::MonthDayYearTime, session_view::turn_errors::moment(LocalTime::at(at)));
-        text(relative_time(now_ms, at)).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted).help(full)
+        text(opencode_i18n::date::timestamp(at)).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted)
     });
     let base = text(r.snippet.clone()).font(UI).color(p.text).truncate_fade();
     let line = match fold.find(&r.snippet, query).first() {
@@ -738,7 +713,6 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let active = host.jump().active();
     let query = host.jump().search.text.trim().to_owned();
     let typed = !host.jump().search.text.is_empty();
-    let now_ms = host.now_ms();
 
     let search_input = dlg::combobox_field(dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder")), active.map(|id| format!("jump-row-{id}")))
         .label_static(opencode_i18n::t!("dialog.jump.title"))
@@ -768,7 +742,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
             }
             flush_compact_gap(&mut children, &mut skipped, "jump-gap");
             let (pick, hover_id) = (r.prompt.id.clone(), r.prompt.id.clone());
-            let item = row_shell(p, r, &fold, &query, is_active, now_ms).position_in_set(idx + 1, list_rows.len())
+            let item = row_shell(p, r, &fold, &query, is_active).position_in_set(idx + 1, list_rows.len())
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| choose(s, &pick, tx));
             children.push(item);

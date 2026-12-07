@@ -73,7 +73,7 @@ struct VirtualRowSpec {
 }
 struct StepHostSnap<'a> {
     expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
-    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 10],
 }
 trait StepMemoHost: 'static {
     fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
@@ -146,6 +146,7 @@ mod ops {
         fn reduced_motion(&self) -> bool;
         fn springing(&self) -> bool;
         fn flatten_code_mode(&self) -> bool;
+        fn transcript_timestamps(&self) -> bool;
         fn diagram_open_id(&self) -> Option<u64>;
         fn diagram_width(&self, session: &str) -> f32;
         fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
@@ -184,6 +185,7 @@ mod ops {
                     crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
                     <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
                     <S as TimelineHost>::screen_reader(self),
+                    <S as TimelineHost>::transcript_timestamps(self),
                 ],
             }
         }
@@ -216,6 +218,7 @@ mod ops {
         fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
         fn springing(&self) -> bool { crate::disclosure::springing(self) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
+        fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
         fn diagram_open_id(&self) -> Option<u64> { <S as TimelineHost>::diagrams(self).open_id() }
         fn diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
         fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.media_stamp(self, session) }
@@ -337,6 +340,8 @@ fn group_inner(s: &dyn ops::GroupOps, p: &Pal, a: GroupCall<'_, '_>) -> El {
     }
     let heading = Heading::new(steps, activity::activity(steps));
     let row = draw_group(s, p, DrawGroupCall { session, key, heading: &heading, plan: None, turn, start_id: None, live, fade });
+    let end = s.transcript_timestamps().then(|| crate::timestamps::group_end(steps)).flatten();
+    let row = row.children(end.map(|ms| crate::timestamps::row_at(p, ms)));
     with_apps(s, p, session, row, steps)
 }
 
@@ -371,14 +376,28 @@ fn with_apps(s: &dyn ops::GroupOps, p: &Pal, session: &str, row: El, steps: &[St
 #[inline(never)]
 fn planned_group_inner(s: &dyn ops::GroupOps, p: &Pal, a: PlannedGroupCall<'_>) -> El {
     let PlannedGroupCall { session, key, plan, messages, turn, live, fade } = a;
-    let apps = plan.deps.mcp_apps.then(|| {
-        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()])
-    }).flatten();
+    let show_end = s.transcript_timestamps() && !s.expanded().contains(key)
+        && !chrome::is_shutting_in(s.expanded(), key);
+    let steps = (plan.deps.mcp_apps || show_end)
+        .then(|| {
+            crate::timeline::group_hash::steps_from_locs(
+                &plan.at,
+                &messages[turn.clone()],
+            )
+        })
+        .flatten();
     let start_id = messages.get(turn.start).map(opencode_kit::model::Message::id);
     let row = draw_group(s, p, DrawGroupCall { session, key, heading: &plan.heading, plan: Some(plan), turn, start_id, live, fade });
-    match apps {
-        Some(steps) => with_apps(s, p, session, row, &steps),
-        None => row,
+    let Some(steps) = steps else { return row };
+    let row = if show_end {
+        row.children(crate::timestamps::group_end(&steps).map(|ms| crate::timestamps::row_at(p, ms)))
+    } else {
+        row
+    };
+    if plan.deps.mcp_apps {
+        with_apps(s, p, session, row, &steps)
+    } else {
+        row
     }
 }
 
@@ -731,7 +750,7 @@ pub(super) fn step_foot<S: TimelineHost>(
 #[inline(never)]
 fn step_item(s: &dyn ops::GroupOps, p: &Pal, a: StepItemCall<'_, '_>) -> El {
     let StepItemCall { cx, group, row_key, steps, live, fade, after_ids, output_after } = a;
-    step_item_in(
+    let body = step_item_in(
         group, row_key, steps, cx.sticky, live, fade, after_ids,
         &StepItemHooks {
             work: &|evs, key, hold| s.grouped_work(p, cx.session, evs, key, hold),
@@ -743,5 +762,6 @@ fn step_item(s: &dyn ops::GroupOps, p: &Pal, a: StepItemCall<'_, '_>) -> El {
             skills: &|calls| s.cached_skills(p, cx, calls),
             tool: &|c, after_changes| s.tool_view(p, cx, c, after_changes),
         },
-    )
+    );
+    crate::timestamps::after_tools_if(s.transcript_timestamps(), p, body, steps)
 }

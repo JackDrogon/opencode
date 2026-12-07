@@ -31,7 +31,7 @@ pub use delivery::{TimelineEnds, delivered_ends, ends_for};
 pub use edit::{ConfirmedEdit, base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, leave_removed_queue, park_edit, resume_edit, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
-pub use sync::{apply_inbox, inbox_landed, inbox_listed, prompt_delivered, prompt_delivered_landed, settle_inbox};
+pub use sync::{apply_inbox, inbox_landed, inbox_listed, prompt_delivered, prompt_delivered_landed, settle_inbox, stamp_delivered_user};
 pub(crate) use sync::sync_queue;
 pub use transfer::{Descent, flush as flush_descents};
 pub use view::{RowReveals, alternate_hint, alternate_hint_for_room, launch_row_steer, panel, pending_label, row_key, row_key_id};

@@ -33,7 +33,7 @@ pub(crate) use labels::{fit_cache_bytes, rest_trim_fit_cache};
 pub use view::{group, group_disclosure_key, group_step_path};
 pub(crate) use view::planned_group;
 
-use opencode_kit::model::{Assistant, Attachment, Notice, Part, ProseText, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
+use opencode_kit::model::{Assistant, Attachment, Notice, OptTimestamp, Part, ProseText, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
 use opencode_ui::virtual_key::format_u64;
 
 use crate::activity::{events, rules};
@@ -71,26 +71,26 @@ impl<'a> ToolRef<'a> {
 /// One step inside a group, or on its own row.
 #[derive(Debug)]
 pub enum Step<'a> {
-    Thought { msg: &'a str, index: usize, body: &'a ReasoningText, took_ms: Option<i64>, started: i64 },
-    Tool { id: &'a str, name: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload },
+    Thought { msg: &'a str, index: usize, body: &'a ReasoningText, took_ms: Option<i64>, started: i64, end: OptTimestamp },
+    Tool { id: &'a str, name: &'a str, status: &'a ToolStatus, files: &'a [Attachment], payload: &'a ToolPayload, end: OptTimestamp },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
-    Synthetic(std::rc::Rc<codemode::SyntheticTool>),
+    Synthetic(std::rc::Rc<codemode::SyntheticTool>, OptTimestamp),
     Notice(&'a Notice),
     Text { body: &'a ProseText },
-    Change { msg: &'a str, script: &'a str, index: usize, file: &'a ToolFileSummary, payload: &'a ToolPayload },
+    Change { msg: &'a str, script: &'a str, index: usize, file: &'a ToolFileSummary, payload: &'a ToolPayload, end: OptTimestamp },
 }
 
 impl<'a> Step<'a> {
     fn thought(msg: &'a str, index: usize, body: &'a ReasoningText, started: i64, completed: Option<i64>) -> Self {
         let took_ms = completed.filter(|_| started > 0).map(|c| (c - started).max(0));
-        Step::Thought { msg, index, body, took_ms, started }
+        Step::Thought { msg, index, body, took_ms, started, end: completed.into() }
     }
 
     /// Tool fields when `self` is either `Step::Tool` or `Step::Synthetic`.
     pub fn tool_ref(&self) -> Option<ToolRef<'_>> {
         match self {
-            Step::Tool { id, name, status, files, payload } => Some(ToolRef { id, name, status, files, payload }),
-            Step::Synthetic(s) => Some(ToolRef { id: &s.id, name: &s.name, status: &s.status, files: &s.files, payload: &s.payload }),
+            Step::Tool { id, name, status, files, payload, .. } => Some(ToolRef { id, name, status, files, payload }),
+            Step::Synthetic(s, _) => Some(ToolRef { id: &s.id, name: &s.name, status: &s.status, files: &s.files, payload: &s.payload }),
             _ => None,
         }
     }
@@ -143,17 +143,17 @@ impl Loc {
         };
         Some(match (a.parts.get(self.part as usize)?, self.kind) {
             (Part::Text { text }, _) => Step::Text { body: text },
-            (Part::Reasoning { text, started, completed }, LocKind::Thought(n)) => Step::thought(&a.id, n as usize, text, *started, completed.get()),
+            (Part::Reasoning { text, started, completed }, LocKind::Thought(n)) => Step::thought(&a.id, n as usize, text, *started, completed.get().or(a.completed.get())),
             (Part::Tool(t), LocKind::Change(idx)) => {
-                Step::Change { msg: &a.id, script: &t.id, index: idx as usize, file: rules::script_change_summary_at(&t.name, &t.status, t.payload.summary(), idx as usize)?, payload: &t.payload }
+                Step::Change { msg: &a.id, script: &t.id, index: idx as usize, file: rules::script_change_summary_at(&t.name, &t.status, t.payload.summary(), idx as usize)?, payload: &t.payload, end: t.end().into() }
             }
             (Part::Tool(t), LocKind::FlattenedCall(idx)) => {
-                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), Some(idx))?)
+                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), Some(idx))?, t.end().into())
             }
             (Part::Tool(t), LocKind::FlattenedError) => {
-                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), None)?)
+                Step::Synthetic(codemode::resolve_shared_part(&t.id, &t.status, &t.payload, t.files(), None)?, t.end().into())
             }
-            (Part::Tool(t), _) => Step::Tool { id: &t.id, name: &t.name, status: &t.status, files: t.files(), payload: &t.payload },
+            (Part::Tool(t), _) => Step::Tool { id: &t.id, name: &t.name, status: &t.status, files: t.files(), payload: &t.payload, end: t.end().into() },
             _ => return None,
         })
     }
@@ -172,7 +172,7 @@ pub enum Block<'a> {
     /// `subagent`, anomalyco/opencode#64017); `at` locates its step directly inside the turn.
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
-    Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc },
+    Question { id: &'a str, status: &'a ToolStatus, payload: &'a ToolPayload, at: Loc, end: OptTimestamp },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
@@ -319,7 +319,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
     /// hides (`scriptChangeItems`, `placeScriptChange`): in the group, beside the files edited
     /// around them, or not at all. `(mi, pi)`: the script's entry and part.
     #[allow(clippy::type_complexity)]
-    fn place_changes(&mut self, (mi, pi): (usize, usize), (msg, id, name, status, payload): (&'a str, &'a str, &str, &ToolStatus, &'a ToolPayload)) {
+    fn place_changes(&mut self, (mi, pi): (usize, usize), (msg, id, name, status, payload, end): (&'a str, &'a str, &str, &ToolStatus, &'a ToolPayload, OptTimestamp)) {
         let placement = self.detail.placement(Category::Edit);
         if placement == Placement::Hidden { return; }
         for (k, file) in rules::script_change_summaries(name, status, payload.summary()) {
@@ -328,7 +328,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
                 let mut buf = [0u8; 20];
                 [prefix, msg, "-", id, "-f", format_u64(k as u64, &mut buf)].concat()
             } else { prefixed_step_key(prefix, "", scope, loc) };
-            let step = Step::Change { msg, script: id, index: k, file, payload };
+            let step = Step::Change { msg, script: id, index: k, file, payload, end };
             if placement == Placement::Grouped {
                 if self.key.is_none() { self.key = Some(make_key("c-")); }
                 self.group.push(step);
@@ -524,7 +524,7 @@ pub(crate) fn fold_turn<'a>(
                         let s = format_u64(n as u64, &mut buf);
                         if a.id.is_empty() { ["c-", fallback_step_id(scope, loc).as_str(), "-", s].concat() } else { ["c-", a.id.as_str(), "-", s].concat() }
                     };
-                    let step = Step::thought(&a.id, n, text, *started, completed.get());
+                    let step = Step::thought(&a.id, n, text, *started, completed.get().or(a.completed.get()));
                     // The thought the model is writing stands at the end of the turn, even before
                     // its first words (`textShows`, `stepEvent`'s `reasoning`), after the finished
                     // thoughts it follows with nothing between (`projection.ts:568-575`, `before`).
@@ -572,9 +572,9 @@ pub(crate) fn fold_turn<'a>(
                                 .map_or(LocKind::FlattenedError, LocKind::FlattenedCall);
                             // A leading report inherits the first call's running disclosure key.
                             let seed = flat_parts.get(1).filter(|_| loc_kind == LocKind::FlattenedError).map(|call| call.id.as_str());
-                            acc.place_tool((mi, pi), Step::Synthetic(p.clone()), loc_kind, seed);
+                            acc.place_tool((mi, pi), Step::Synthetic(p.clone(), t.end().into()), loc_kind, seed);
                         }
-                        acc.place_changes((mi, pi), (&a.id, id, name, status, payload));
+                        acc.place_changes((mi, pi), (&a.id, id, name, status, payload, t.end().into()));
                         continue;
                     }
                     let sum = payload.summary();
@@ -587,19 +587,19 @@ pub(crate) fn fold_turn<'a>(
                         {
                             acc.key = Some(prefixed_step_key("c-", id, scope, Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct }));
                         }
-                        acc.place_changes((mi, pi), (&a.id, id, name, status, payload));
+                        acc.place_changes((mi, pi), (&a.id, id, name, status, payload, t.end().into()));
                         continue;
                     }
                     ends_on_thought = false;
                     if rule.alone {
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
                             acc.flush();
-                            acc.out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
+                            acc.out.push(Block::Question { id, status, payload, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct }, end: t.end().into() });
                         }
                         continue;
                     }
-                    acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload }, LocKind::Direct, None);
-                    acc.place_changes((mi, pi), (&a.id, id, name, status, payload));
+                    acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload, end: t.end().into() }, LocKind::Direct, None);
+                    acc.place_changes((mi, pi), (&a.id, id, name, status, payload, t.end().into()));
                 }
             }
         }

@@ -68,7 +68,7 @@ pub(crate) fn walk_trailing_thoughts<'a>(
     messages: &'a [opencode_kit::model::Message],
     detail: &crate::detail::Detail,
     executing: bool,
-    mut keep_going: impl FnMut(&'a str, usize, &'a ReasoningText, bool) -> bool,
+    mut keep_going: impl FnMut(&'a str, usize, &'a ReasoningText, opencode_kit::model::OptTimestamp) -> bool,
 ) -> bool {
     walk_trailing_thoughts_dyn(messages, detail, executing, &mut keep_going)
 }
@@ -78,7 +78,7 @@ fn walk_trailing_thoughts_dyn<'a>(
     messages: &'a [opencode_kit::model::Message],
     detail: &crate::detail::Detail,
     executing: bool,
-    keep_going: &mut dyn FnMut(&'a str, usize, &'a ReasoningText, bool) -> bool,
+    keep_going: &mut dyn FnMut(&'a str, usize, &'a ReasoningText, opencode_kit::model::OptTimestamp) -> bool,
 ) -> bool {
     use opencode_kit::model::{Message, NoticeKind, Part};
     let mut saw_live = false;
@@ -99,7 +99,7 @@ fn walk_trailing_thoughts_dyn<'a>(
                 Part::Reasoning { text, completed, .. } => {
                     let ord = ordinal.get_or_insert_with(|| a.parts.iter().filter(|p| matches!(p, Part::Reasoning { .. })).count());
                     *ord = ord.saturating_sub(1);
-                    if !keep_going(&a.id, *ord, text, completed.is_none()) {
+                    if !keep_going(&a.id, *ord, text, completed.get().or(a.completed.get()).into()) {
                         return true;
                     }
                 }
@@ -116,8 +116,8 @@ fn walk_trailing_thoughts_dyn<'a>(
 /// Collects the trailing reasoning parts of the active run, in display order.
 pub fn live_thoughts<'a>(messages: &'a [opencode_kit::model::Message], detail: &crate::detail::Detail, executing: bool) -> Option<LiveThoughts<'a>> {
     let mut found = Vec::new();
-    walk_trailing_thoughts(messages, detail, executing, |msg, ord, body, streaming| {
-        found.push((msg, ord, body, streaming));
+    walk_trailing_thoughts(messages, detail, executing, |msg, ord, body, completed| {
+        found.push((msg, ord, body, completed));
         true
     });
     if found.is_empty() {
@@ -127,9 +127,10 @@ pub fn live_thoughts<'a>(messages: &'a [opencode_kit::model::Message], detail: &
     let has_details = found.iter().any(|(_, _, body, _)| !body.is_blank());
     let (msg, idx, _, _) = found.iter().copied().find(|(_, _, body, _)| !body.is_blank()).unwrap_or(found[0]);
     let mut parts = Vec::with_capacity(found.len());
-    for (_, _, body, streaming) in found {
+    for (_, _, body, completed) in found {
+        let streaming = completed.is_none();
         if !has_details || streaming || !body.is_blank() {
-            parts.push(crate::style::ThoughtPart { body, streaming });
+            parts.push(crate::style::ThoughtPart { body, streaming, completed });
         }
     }
     let heading = parts.iter().rev().find_map(|p| p.body.heading().map(Cow::into_owned));

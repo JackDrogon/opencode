@@ -38,6 +38,7 @@ pub(crate) const TRIGGER_INSET: f32 = 6.0;
 pub struct ThoughtPart<'a> {
     pub body: &'a opencode_kit::model::ReasoningText,
     pub streaming: bool,
+    pub completed: opencode_kit::model::OptTimestamp,
 }
 
 /// Per-part incremental Markdown streaming metadata for `reasoning_body_inner` (`StreamSourceKey`
@@ -286,6 +287,13 @@ fn reasoning_in_row_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningHeadAr
     } else {
         (trigger.role("group"), None, None)
     };
+    let settled = if s.transcript_timestamps() && !open && !closing {
+        parts.iter().map(|part| part.completed.get()).try_fold(None, |latest, end| {
+            Some(latest.max(Some(end?)))
+        }).flatten()
+    } else {
+        None
+    };
     outline::wrap_reasoning_head(
         p,
         trigger,
@@ -294,7 +302,7 @@ fn reasoning_in_row_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningHeadAr
         sticky,
         hold.as_deref().unwrap_or(""),
         body,
-    )
+    ).children(settled.map(|ms| crate::timestamps::row_at(p, ms)))
 }
 
 /// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
@@ -384,6 +392,7 @@ mod ops {
 
     pub(super) trait ReasoningOps: 'static {
         fn thinking_default_open(&self) -> bool;
+        fn transcript_timestamps(&self) -> bool;
         fn is_shutting(&self, key: &str) -> bool;
         fn quiet(&self) -> bool;
         fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
@@ -409,6 +418,9 @@ mod ops {
     impl<S: TimelineHost> ReasoningOps for S {
         fn thinking_default_open(&self) -> bool {
             <S as TimelineHost>::timeline_detail(self).expanded(crate::detail::Category::Thinking)
+        }
+        fn transcript_timestamps(&self) -> bool {
+            <S as TimelineHost>::transcript_timestamps(self)
         }
         fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
         fn quiet(&self) -> bool {
@@ -544,8 +556,16 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
     };
     // One thought is its words; several stand a paragraph apart, an empty one left out unless
     // the model is writing it (`thought.tsx:73-83`).
+    let thought = |i, part: &ThoughtPart| {
+        let completed = s.transcript_timestamps().then(|| part.completed.get()).flatten();
+        let words = md(i, part);
+        if completed.is_some() && last_idx == Some(i) {
+            last_trim.set(0.0);
+        }
+        crate::timestamps::after(p, words, completed)
+    };
     let body = match parts {
-        [one] => col().key("thought").w_full().child(md(0, one)),
+        [one] => col().key("thought").w_full().child(thought(0, one)),
         _ => col().key("thought").w_full().gap(THOUGHT_RUN_GAP).children(
             parts
                 .iter()
@@ -555,7 +575,7 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                     let mut key_buf = [0u8; 32];
                     let part_key =
                         opencode_ui::virtual_key::format_index_key(b"part-", i, &mut key_buf);
-                    col().key(part_key).w_full().child(md(i, part))
+                    col().key(part_key).w_full().child(thought(i, part))
                 }),
         ),
     };

@@ -17,6 +17,7 @@ use crate::prelude::*;
 use crate::routes::session::grouping;
 use crate::routes::session::messages::images::{Images, tool_images};
 use crate::routes::session::messages::list::{Context, RowEvent, Switch};
+use crate::routes::session::messages::timestamp::{ActivityTimestamp, tool_end};
 use crate::routes::session::permission;
 use opentui::input::strip_ansi_sequences;
 
@@ -30,6 +31,7 @@ pub struct Tool {
     view: RefCell<Option<(ToolKind, Box<dyn ToolView>)>>,
     /// Claim mount and whether its tree replaces the normal tool view.
     claim: Rc<RefCell<Option<(claim::Mount, bool)>>>,
+    timestamp: ActivityTimestamp,
     /// `ToolImages`: the call's image results under its row.
     images: Images,
 }
@@ -89,7 +91,7 @@ impl Tool {
                 events.send(RowEvent::Reflowed { top: rect.screen_y, grown: rect.height - before });
             }
         });
-        Self { root, body, view: RefCell::default(), claim, images }
+        Self { root, body, view: RefCell::default(), claim, timestamp: ActivityTimestamp::default(), images }
     }
 
     pub fn root(&self) -> &View {
@@ -109,6 +111,7 @@ impl Tool {
     }
 
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
+        self.timestamp.update(cx, &self.root, 1, tool_end(part));
         if self.claimed(cx, message, part) {
             self.update_images(cx, message, part);
             return;

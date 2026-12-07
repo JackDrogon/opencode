@@ -188,7 +188,8 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
             let ran = time.ran.or(time.created);
             let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
             let payload = ToolPayload::from_preview_borrowed(&name, input_str, meta_str, st.content.output.as_deref(), None, st.error.as_deref(), ran, settled);
-            Ok(PartItem(Some((Part::tool(id, &name, status, st.content.files, payload), None))))
+            let tool = Part::tool_with_completion(id, &name, status, st.content.files, payload, time.completed);
+            Ok(PartItem(Some((tool, None))))
         }
         _ => Ok(PartItem(None)),
     }

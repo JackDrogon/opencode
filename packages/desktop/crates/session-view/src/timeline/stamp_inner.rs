@@ -31,6 +31,7 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) screen_reader: bool,
     pub(super) springing: bool,
     pub(super) transcript_media: bool,
+    pub(super) transcript_timestamps: bool,
     pub(super) sources_enabled: bool,
     pub(super) has_more_above: bool,
     pub(super) dynamic_hash: u64,
@@ -63,6 +64,7 @@ pub(super) fn build_row_ctx(
             software_decorative_reduced,
             inp.smooth_timeline,
             inp.reduced_motion,
+            inp.transcript_timestamps,
         ],
         inp.source_id,
         [

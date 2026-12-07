@@ -14,6 +14,7 @@ import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./m
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
 import { useRichMedia } from "../../config/flag"
+import { ActivityTimestamp, reasoningEndTime, toolEndTime } from "./activity-timestamp"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 
@@ -93,7 +94,7 @@ function GroupContent(props: GroupProps) {
     if (!item) return previous
     const title = reasoningSummary(reasoningContent(item.part)).title
     if (title) return title
-    if (item.part.time?.completed !== undefined || item.message.time.completed !== undefined) return null
+    if (reasoningEndTime(item.part, item.message) !== undefined) return null
     return previous
   }, null)
   const duration = createMemo(() =>
@@ -151,6 +152,7 @@ function GroupContent(props: GroupProps) {
               </InlineToolRow>
             </Show>
             <Show when={expanded() && tools().length > 0}>{children("tool")}</Show>
+            <ActivityTimestamp time={ctx.config.session.timestamps && !expanded() ? groupEndTime(props) : undefined} />
             <Show when={!props.imagesOutside}>{props.images(tools)}</Show>
           </Show>
         }
@@ -186,6 +188,7 @@ function GroupContent(props: GroupProps) {
             <Show when={expanded()}>
               <box paddingLeft={3}>{children("thought")}</box>
             </Show>
+            <ActivityTimestamp time={ctx.config.session.timestamps && !expanded() ? groupEndTime(props) : undefined} />
           </Show>
         </Show>
       </Show>
@@ -196,6 +199,7 @@ function GroupContent(props: GroupProps) {
 
 /** Low verbosity: one summary for a run of tools, thoughts and instruction loads. */
 function ActivityGroup(props: GroupProps) {
+  const ctx = use()
   const theme = useTheme()
   const disclosure = useDisclosure(props)
   const [hover, setHover] = createSignal(false)
@@ -231,6 +235,9 @@ function ActivityGroup(props: GroupProps) {
             <Children {...props} nodes={props.node.children} mode="normal" />
           </box>
         </Show>
+        <ActivityTimestamp
+          time={ctx.config.session.timestamps && !disclosure.expanded() ? groupEndTime(props) : undefined}
+        />
         <Show when={richMedia() && !disclosure.expanded() && !props.imagesOutside && tools().length > 0}>
           {props.images(tools)}
         </Show>
@@ -238,6 +245,26 @@ function ActivityGroup(props: GroupProps) {
       <PendingEntries {...props} entries={entries()} />
     </GroupAnchor>
   )
+}
+
+/**
+ * When a collapsed group's activity ended: the latest end among all its tools and thoughts, redacted ones included,
+ * once every one has ended. Permission-blocked tools show below the group with their own time, so they don't count.
+ */
+function groupEndTime(props: GroupProps) {
+  let latest: number | undefined
+  for (const entry of descendants(props.node)) {
+    if (entry.type !== "part" || isPending(entry, props.pending)) continue
+    const message = props.message(entry.ref.messageID)
+    if (message?.type !== "assistant") continue
+    const part = resolvePart(message, entry.ref.partID)
+    if (part?.type !== "tool" && part?.type !== "reasoning") continue
+    const end = part.type === "tool" ? toolEndTime(part) : reasoningEndTime(part, message)
+    // A member still running, such as a parallel tool, means the group has not ended.
+    if (end === undefined) return
+    latest = Math.max(latest ?? end, end)
+  }
+  return latest
 }
 
 /** Consecutive instruction loads, summarized by the number of distinct files. */
@@ -374,6 +401,7 @@ function Children(props: GroupProps & { nodes: readonly SessionNode[]; mode: "no
 }
 
 function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"] }) {
+  const ctx = use()
   const theme = useTheme()
   const message = createMemo(() => {
     if (props.entry.type !== "part") return
@@ -390,7 +418,12 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
     const item = part()
     return item ? reasoningContent(item) : ""
   })
-  const streaming = () => part()?.time?.completed === undefined && message()?.time.completed === undefined
+  const end = () => {
+    const item = part()
+    const owner = message()
+    return item && owner ? reasoningEndTime(item, owner) : undefined
+  }
+  const streaming = () => end() === undefined
   return (
     <Show when={content()}>
       <EntryAnchor entry={props.entry} marginTop={1}>
@@ -402,6 +435,7 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
         >
           <ReasoningBody content={content()} streaming={streaming()} sourceStreaming={streaming()} />
         </box>
+        <ActivityTimestamp time={ctx.config.session.timestamps ? end() : undefined} />
       </EntryAnchor>
     </Show>
   )

@@ -25,7 +25,7 @@ use self::streaming::{
 };
 
 use self::eq::message_eq;
-use self::order::{all_unique_non_empty, merge_open_assistant_parts, restamp_message};
+use self::order::{all_unique_non_empty, insert_pos_merged, merge_open_assistant_parts, restamp_message};
 use super::{
     Assistant, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolStatus,
     compaction, intern_agent, model_of, notice, s, set_user_created, strings, tool,
@@ -504,6 +504,7 @@ impl Transcript {
                 step.parts.update_first(|part| {
                     if let Part::Tool(tool) = part {
                         tool.status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
+                        tool.completed = step.completed;
                         tool.payload.update_metadata(|metadata| {
                             metadata["status"] = status.into();
                             metadata["exit"] = shell["exit"].clone();
@@ -530,6 +531,7 @@ impl Transcript {
                         a.first_token = OptTimestamp::NONE;
                         a.streamed = OptTimestamp::NONE;
                         a.completed = OptTimestamp::NONE;
+                        a.finish = super::AssistantFinish::Other;
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
                         a.restamp_parts();
@@ -630,15 +632,16 @@ impl Transcript {
                 let phase = want_text
                     .then(|| super::TextPhase::parse(&d["native"]["phase"]))
                     .flatten();
-                self.apply_part_ended_hot(mid, want_text, ordinal, full, phase, now)
+                self.apply_part_ended_hot(mid, want_text, ordinal, full, phase, d["eventCreated"].as_i64().unwrap_or(now))
             }
             "session.tool.input.started" | "session.tool.called" => self.apply_tool_started_or_called(mid, ty, d, now),
             "session.tool.progress" => self.apply_tool_progress_value(mid, d),
-            "session.tool.success" | "session.tool.failed" => self.apply_tool_finished_value(mid, ty, d),
+            "session.tool.success" | "session.tool.failed" => self.apply_tool_finished_value(mid, ty, d, now),
             "session.step.ended" | "session.step.failed" => {
                 let hit = self.with_assistant_mut(mid, |a| {
                     clear_streaming_message(mid);
                     a.completed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
+                    a.finish = super::AssistantFinish::parse(d["finish"].as_str());
                     a.cost = d["cost"].as_f64().unwrap_or(a.cost);
                     if d["tokens"].is_object() { a.set_tokens(Some(Tokens::parse(&d["tokens"]))); }
                     a.set_retry(None);
@@ -691,9 +694,6 @@ impl Transcript {
         }
     }
 }
-
-/// Matches `order::PREDECESSOR_SCAN_LIMIT` for untimestamped base messages looking across deferred inserts.
-const PREDECESSOR_SCAN_LIMIT: usize = 64;
 
 /// Remaining initial hot-index anchors in `fresh`, built lazily on the first non-tail miss with
 /// at least two following messages so `upper` queries stay `O(log A)` instead of `O(F²)`.
@@ -769,30 +769,4 @@ fn replace_message(slot: &mut Message, mut m: Message, append_proofs: &mut TextA
     restamp_message(&mut m);
     if is_assistant { append_proofs.step(AppendEvent::Refresh { old: slot, new: &m }); }
     Some(std::mem::replace(slot, m))
-}
-
-fn insert_pos_merged(m: &Message, base: &[Message], pending: &[(usize, Message)], lower: usize, upper: usize) -> usize {
-    if pending.is_empty() { return order::insert_pos_between(m, base, lower, upper); }
-    let (low, mut at) = (lower.min(base.len()), upper.min(base.len()));
-    if at <= low { return low; }
-    let mt = order::own_created(m);
-    while at > low {
-        let idx = at - 1;
-        let ot = mt.and_then(|_| order::own_created(&base[idx]).or_else(|| effective_created_merged(base, pending, idx)));
-        let precedes = if let (Some(m_ts), Some(o_ts)) = (mt, ot) && m_ts != o_ts { m_ts < o_ts }
-        else { order::synthetic_family(m.id()) == order::synthetic_family(base[idx].id()) && m.id() < base[idx].id() };
-        if !precedes { break; }
-        at = idx;
-    }
-    at
-}
-
-fn effective_created_merged(base: &[Message], pending: &[(usize, Message)], idx: usize) -> Option<i64> {
-    let (mut b, mut p, mut steps) = (idx, pending.len(), PREDECESSOR_SCAN_LIMIT);
-    while steps > 0 {
-        let msg = if p > 0 && pending[p - 1].0 == b { p -= 1; &pending[p].1 } else if b > 0 { b -= 1; &base[b] } else { break };
-        steps -= 1;
-        if let Some(ts) = order::own_created(msg) { return Some(ts); }
-    }
-    None
 }

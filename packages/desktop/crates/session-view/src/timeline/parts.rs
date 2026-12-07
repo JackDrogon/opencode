@@ -321,6 +321,7 @@ mod ops {
         fn copy_prompt_button(&self, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El;
         fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El>;
         fn now_minute_ms(&self) -> i64;
+        fn transcript_timestamps(&self) -> bool;
     }
 
     const _: Option<&dyn BubbleLinkOps> = None;
@@ -385,6 +386,7 @@ mod ops {
         fn copy_prompt_button(&self, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El { copy_prompt_button(self, p, session, id, body, turn) }
         fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> { <S as TimelineHost>::user_actions(self, p, session, id) }
         fn now_minute_ms(&self) -> i64 { <S as TimelineHost>::now_minute_ms(self) }
+        fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
     }
 }
 
@@ -505,7 +507,9 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         let actions = s.user_actions(p, session, id);
         ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
-    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width)
+    let row = ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width);
+    let created = s.transcript_timestamps().then(|| model::user_created(id)).flatten();
+    row.children(created.map(|ms| crate::timestamps::row_at(p, ms)))
 }
 
 /// The hover group a run of prompts shares with the footer under its last bubble (`end`), which
@@ -531,6 +535,7 @@ pub(super) fn footer_stamp<S: TimelineHost>(s: &S, t: &Transcript, id: &str) -> 
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
         sent_label(id, s.now_minute_ms()),
+        s.transcript_timestamps().then(|| model::user_created(id)),
         prompt_run(t, id),
         with_prefixed_key("copy-u-", id, |k| crate::copied::is_copied(s, k)),
         s.user_actions_version(&t.session, id),
@@ -616,7 +621,7 @@ fn plain_bubble_dir(s: &str) -> Option<rune::Direction> {
 pub const REPLY_HOVER: &str = "reply-hover";
 
 /// The footer's "Model · 1s" (`text-part-meta`): 12/18 at weight 440 in `text-faint`.
-pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
+pub(crate) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
 
 fn is_non_empty_text(p: &Part) -> bool {
     matches!(p, Part::Text { text } if !text.is_blank())
@@ -718,7 +723,8 @@ pub(super) fn reply_meta_stamp<S: TimelineHost>(s: &S, t: &Transcript, message: 
         .duration
         .filter(|&(done, _)| done > 0)
         .map(|_| s.now_minute_ms());
-    ui::hash_reply_meta(&facts, identity, now_min)
+    let meta = ui::hash_reply_meta(&facts, identity, now_min);
+    crate::timestamps::mix_answer_time(meta, s.transcript_timestamps(), t, message)
 }
 
 pub(super) fn reply_meta<S: TimelineHost>(

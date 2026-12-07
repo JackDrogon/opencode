@@ -237,6 +237,7 @@ section!(Session {
     verbosity: Verbosity,
     image_preview: bool,
     tps: bool,
+    timestamps: bool,
     markdown: Markdown,
     new_location: NewLocation,
     permissions: Permissions,
@@ -687,6 +688,8 @@ pub struct Resolved {
     pub new_location: NewLocation,
     pub permissions: Permissions,
     pub tps: bool,
+    /// Show local timestamps in the session transcript.
+    pub timestamps: bool,
     pub tabs: ResolvedTabs,
     /// Inside herdr (`HERDR_ENV=1`) or a Herdr.app pane (`HC_TERMINAL_ID`) when resolved, so
     /// [`Resolved::with_info`] resolves a reload the same way.
@@ -741,6 +744,7 @@ impl Resolved {
             new_location: session.new_location.unwrap_or(NewLocation::Launch),
             permissions: session.permissions.unwrap_or(Permissions::Prompt),
             tps: session.tps.unwrap_or(true),
+            timestamps: session.timestamps.unwrap_or(false),
             tabs: ResolvedTabs {
                 mode,
                 enabled: mode == TabsMode::On || (mode == TabsMode::Auto && !herdr),

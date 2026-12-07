@@ -43,6 +43,7 @@ pub(super) trait Host {
     fn line_hold(&self) -> &Hold;
     fn code_wrap_session_stamp(&self, session: &str) -> u64;
     fn transcript_media(&self) -> bool;
+    fn transcript_timestamps(&self) -> bool;
     fn reply_media_version(&self, session: &str) -> u64;
     fn user_glow_at(&self, id: &str) -> Option<f64>;
     fn viewport_for_prose(&self, session: &str, text: &ProseText, scan: UserMarkdownScan) -> f32;
@@ -108,6 +109,9 @@ impl<S: TimelineHost> Host for S {
     }
     fn transcript_media(&self) -> bool {
         <S as TimelineHost>::transcript_media(self)
+    }
+    fn transcript_timestamps(&self) -> bool {
+        <S as TimelineHost>::transcript_timestamps(self)
     }
     fn reply_media_version(&self, session: &str) -> u64 {
         <S as TimelineHost>::reply_media_version(self, session)
@@ -232,7 +236,7 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str, primary: bool) -> 
         opencode_ui::readability::stamp(),
         opencode_i18n::locale().id(),
         s.timeline_detail(),
-        [s.wrap_code_blocks(), s.timeline_tiles()],
+        [s.wrap_code_blocks(), s.timeline_tiles(), s.transcript_timestamps()],
     )
         .hash(&mut h);
     let widthless = h.finish();
@@ -630,7 +634,9 @@ pub(super) fn estimate(
     match &r.content {
         RowContent::User { message, .. } => match t.messages.get(*message)? {
             Message::User { id, text, .. } => {
+                let timestamp = s.transcript_timestamps() && opencode_kit::model::user_created(id).is_some();
                 summary::cached_user_estimate(id, text, col_w, fold_user)
+                    .map(|height| height + if timestamp { crate::timestamps::ROW_HEIGHT } else { 0.0 })
             }
             _ => None,
         },
@@ -695,7 +701,14 @@ pub(super) fn estimate(
                 .messages
                 .get(*start..(*start + last.entry as usize + 1).min(t.messages.len()))?;
             let steps = group_hash::steps_from_locs(group, slice)?;
+            let stamp_height = if s.transcript_timestamps() {
+                let count = steps.iter().filter(|s| crate::timestamps::tool_end(s).is_some()).count();
+                count as f32 * crate::timestamps::ROW_HEIGHT
+            } else {
+                0.0
+            };
             s.estimate_files_row_lower_bound(&t.session, &steps)
+                .map(|height| height + stamp_height)
                 .and_then(finalize_estimate)
         }
         _ => None,

@@ -101,6 +101,7 @@ fn assistant_eq(a: &Assistant, b: &Assistant) -> bool {
     let Assistant {
         id: ai,
         completed: ac,
+        finish: af,
         parts: ap,
         cost: aco,
         tokens: _,
@@ -114,6 +115,7 @@ fn assistant_eq(a: &Assistant, b: &Assistant) -> bool {
     let Assistant {
         id: bi,
         completed: bc,
+        finish: bf,
         parts: bp,
         cost: bco,
         tokens: _,
@@ -126,6 +128,7 @@ fn assistant_eq(a: &Assistant, b: &Assistant) -> bool {
     } = b;
     ai == bi
         && ac == bc
+        && af == bf
         && acr == bcr
         && aft == bft
         && as_ == bs
@@ -157,6 +160,7 @@ fn part_eq(a: &Part, b: &Part) -> bool {
             x.id == y.id
                 && x.name == y.name
                 && x.status == y.status
+                && x.completed == y.completed
                 && x.files() == y.files()
                 && x.payload == y.payload
         }

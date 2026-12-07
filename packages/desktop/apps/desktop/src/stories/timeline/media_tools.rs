@@ -56,6 +56,7 @@ fn tool(id: &str, name: &str, status: ToolStatus, input: serde_json::Value, meta
         id: id.into(),
         name: name.into(),
         status,
+        completed: Default::default(),
         files: None,
         payload: ToolPayload::new(name, input, metadata),
     }))

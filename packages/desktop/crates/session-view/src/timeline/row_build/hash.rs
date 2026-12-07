@@ -133,7 +133,7 @@ pub(super) fn closed_thought_hash(
         && (thinking
             || steps
                 .iter()
-                .any(|st| matches!(st, Step::Thought { took_ms: None, .. })));
+                .any(|st| matches!(st, Step::Thought { end, .. } if end.is_none())));
     let took: Option<i64> = steps
         .iter()
         .map(|st| match st {
@@ -160,6 +160,7 @@ pub(super) fn closed_thought_hash(
         secs,
         has_details,
         raw_heading,
+        crate::timestamps::group_end(steps),
     )
         .hash(&mut h);
     h.finish()

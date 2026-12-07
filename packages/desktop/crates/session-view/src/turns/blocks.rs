@@ -219,7 +219,7 @@ pub(super) fn thoughts_in_row<S: TimelineHost>(
 pub fn events<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, steps: &[Step]) -> El {
     let open = s.expanded().contains(key);
     let (list, hint) = inner::collect_events(steps);
-    event_row::view(
+    let body = event_row::view(
         s,
         p,
         session,
@@ -228,7 +228,8 @@ pub fn events<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, steps: 
         open,
         crate::disclosure::toggle_group_with::<S>(key.to_owned(), hint),
         crate::disclosure::collapse_group::<S>(key.to_owned()),
-    )
+    );
+    crate::timestamps::after_tools(s, p, body, steps)
 }
 
 type OutputAfter<'a> = HashMap<String, ScriptOutputMeta<&'a str>>;
@@ -275,6 +276,7 @@ mod ops {
         fn file_runs(&self, p: &Pal, cx: Ctx<'_>, steps: &[Step<'_>], output_after: &OutputAfter<'_>) -> El;
         fn cached_reads(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El;
         fn transcript_media(&self) -> bool;
+        fn transcript_timestamps(&self) -> bool;
         fn knobs(&self) -> &Knobs;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) -> bool;
         fn gallery_for_tool(&self, p: &Pal, key: &str, files: &[Attachment], named: &[String]) -> Option<El>;
@@ -304,6 +306,7 @@ mod ops {
         }
         fn cached_reads(&self, p: &Pal, cx: Ctx<'_>, calls: &[Call<'_>]) -> El { crate::tools::cached_reads(self, p, cx, calls, 0.0) }
         fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
+        fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) -> bool {
             <S as TimelineHost>::with_transcript(self, session, f).is_some()
@@ -334,8 +337,9 @@ fn block_row_inner(s: &dyn ops::BlocksOps, p: &Pal, a: BlockRowArgs<'_, '_>) -> 
         }),
         Some(super::Block::Events { key, steps, .. }) => s.events(p, session, key, steps),
         Some(super::Block::Subagent { step, .. }) => s.subagent(p, session, step, block),
-        Some(super::Block::Question { id, status, payload, .. }) => {
-            s.question(p, ToolBlockArgs { session, id, status, payload })
+        Some(super::Block::Question { id, status, payload, end, .. }) => {
+            let body = s.question(p, ToolBlockArgs { session, id, status, payload });
+            crate::timestamps::after(p, body, end.get().filter(|_| s.transcript_timestamps()))
         }
         Some(super::Block::Thought { steps, live: thinking, .. }) => {
             return s.thought_row(p, steps, live, *thinking, fade, pt);
@@ -433,7 +437,7 @@ pub fn calls_row<S: TimelineHost>(
 fn calls_inner(s: &dyn ops::BlocksOps, p: &Pal, a: CallsArgs<'_, '_>) -> El {
     let CallsArgs { session, kind, steps, live, after_changes, output_after } = a;
     let cx = crate::tools::Ctx { session, live, sticky: crate::style::sticky_top() };
-    inner::calls_in(
+    let body = inner::calls_in(
         kind,
         steps,
         &inner::CallsHooks {
@@ -456,7 +460,8 @@ fn calls_inner(s: &dyn ops::BlocksOps, p: &Pal, a: CallsArgs<'_, '_>) -> El {
             one_body: &|first| s.tool_view_with(p, cx, first, after_changes),
             one_app: &|first| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, first)).flatten(),
         },
-    )
+    );
+    crate::timestamps::after_tools_if(s.transcript_timestamps(), p, body, steps)
 }
 
 /// Calls on their own row (`AssistantContent`, `SessionReadToolGroup`, `FileGroup`), drawn as
@@ -474,9 +479,10 @@ pub fn calls<S: TimelineHost>(
 /// written.
 pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step, stagger: usize) -> El {
     let call = step.tool_ref().map(|t| (t.id, t.status));
-    activity::step_event(step).map_or_else(col, |e| {
+    let row = activity::step_event(step).map_or_else(col, |e| {
         event_row::subagent_with(s, p, session, &e, call, stagger)
-    })
+    });
+    crate::timestamps::after_tools(s, p, row, std::slice::from_ref(step))
 }
 
 /// Formats `prefix` followed by what keys a row of files (its first call's id, or its first change's).

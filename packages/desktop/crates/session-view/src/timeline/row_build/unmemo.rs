@@ -75,7 +75,7 @@ mod ops {
         fn build_group(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>], group: &Rc<GroupLocs>, range: Range<usize>, extra: (&HashSet<&str>, bool)) -> El;
         fn build_events(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>]) -> El;
         fn build_subagent(&self, c: &UnmemoCall<'_>, p: &Pal, step: &Step<'_>) -> El;
-        fn build_question(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
+        fn build_question(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload, end: Option<i64>) -> El;
         fn reasoning_meta(&self, c: &UnmemoCall<'_>, a: &UnmemoScanArgs<'_>) -> ThoughtStreamMeta;
         fn build_thought(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>], meta: &[ThoughtStreamMeta], a: UnmemoThoughtArgs) -> El;
         fn build_calls(&self, c: &UnmemoCall<'_>, p: &Pal, steps: &[Step<'_>], kf: (turns::Calls, bool, bool), out_after: &ScriptOutputs<'_>) -> El;
@@ -106,8 +106,10 @@ mod ops {
         fn build_subagent(&self, c: &UnmemoCall<'_>, p: &Pal, step: &Step<'_>) -> El {
             c.spec.wrap(self, turns::subagent_row(self, p, &c.t.session, step, c.block).pt(c.span.pt))
         }
-        fn build_question(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-            c.spec.wrap_question(self, id, status, payload, crate::question_row::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
+        fn build_question(&self, c: &UnmemoCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload, end: Option<i64>) -> El {
+            let body = crate::question_row::view(self, p, &c.t.session, id, status, payload);
+            let end = end.filter(|_| <S as TimelineHost>::transcript_timestamps(self));
+            c.spec.wrap_question(self, id, status, payload, crate::timestamps::after(p, body, end).pt(c.span.pt))
         }
         fn reasoning_meta(&self, c: &UnmemoCall<'_>, a: &UnmemoScanArgs<'_>) -> ThoughtStreamMeta {
             stream_key::reasoning_scan_and_meta(self, c.t, a.mi, a.pi, a.msg, &c.spec.key, a.body, a.part_streaming, c.fade, a.pace).1
@@ -180,10 +182,10 @@ fn build_turn_unmemoized_inner(
             }
         }
         TurnRowKind::Question { loc: at } => {
-            if let Some(Step::Tool { id, status, payload, .. }) =
+            if let Some(Step::Tool { id, status, payload, end, .. }) =
                 at.step(&c.t.messages[start..end])
             {
-                return s.build_question(c, p, id, status, payload);
+                return s.build_question(c, p, id, status, payload, end.get());
             }
         }
         TurnRowKind::Thought { thinking, group } => {
@@ -210,8 +212,8 @@ fn build_turn_unmemoized_inner(
                         .iter()
                         .zip(group.iter())
                         .filter_map(|(st, loc)| match st {
-                            Step::Thought { msg, body, took_ms, .. } => {
-                                let part_streaming = live && took_ms.is_none();
+                            Step::Thought { msg, body, end, .. } => {
+                                let part_streaming = live && end.is_none();
                                 if !part_streaming && body.is_settled() {
                                     return Some(ThoughtStreamMeta::default());
                                 }

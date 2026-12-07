@@ -18,7 +18,6 @@ use opencode_kit::mention;
 use opencode_kit::model::{Message, ProseText, SessionInfo, Transcript, parse_message};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
-use rune::LocalTime;
 use serde_json::Value;
 
 use crate::message_nav::jump::{TranscriptStamp, transcript_stamp};
@@ -229,7 +228,6 @@ struct ForkCacheKey {
     allow_full: bool,
     locale_tag: &'static str,
     full_label: &'static str,
-    sys_locale: usize,
 }
 
 pub(super) struct ForkCache {
@@ -506,21 +504,13 @@ fn created_opt(id: &str) -> Option<i64> {
         })
 }
 
-/// When a prompt was sent, as `toLocaleTimeString(undefined, { timeStyle: "short" })` reads it:
-/// "6:03 AM" in the system's locale rather than the chosen language (`fork-dialog.tsx`).
-fn short_time(id: &str, sys_locale: usize) -> String {
-    let moment = |ms| session_view::turn_errors::moment(LocalTime::at(ms));
-    created_opt(id)
-        .map(|ms| opencode_i18n::date::format_in(sys_locale, opencode_i18n::date::Style::Time, moment(ms)))
-        .unwrap_or_default()
-}
-
-fn format_prompt(id: &str, text: &ProseText, sys_locale: usize) -> Option<ForkableMessage> {
+fn format_prompt(id: &str, text: &ProseText) -> Option<ForkableMessage> {
     if text.is_blank() {
         return None;
     }
     let preview: String = text.prefix(800).replace('\n', " ").chars().take(200).collect();
-    Some(ForkableMessage { id: id.to_owned(), text: preview, time: short_time(id, sys_locale) })
+    let time = created_opt(id).filter(|&at| at > 0).map(opencode_i18n::date::timestamp).unwrap_or_default();
+    Some(ForkableMessage { id: id.to_owned(), text: preview, time })
 }
 
 pub(super) fn merged_messages(
@@ -529,7 +519,6 @@ pub(super) fn merged_messages(
     revert: Option<&str>,
     fetched: &[FetchedEntry],
     complete: bool,
-    sys_locale: usize,
 ) -> Vec<ForkableMessage> {
     if fetched.is_empty() {
         let Some(t) = transcript else { return Vec::new() };
@@ -539,7 +528,7 @@ pub(super) fn merged_messages(
         let mut out: Vec<ForkableMessage> = t.messages[..shown]
             .iter()
             .filter_map(|m| match m {
-                Message::User { id, text } => format_prompt(id, text, sys_locale),
+                Message::User { id, text } => format_prompt(id, text),
                 _ => None,
             })
             .collect();
@@ -607,7 +596,7 @@ pub(super) fn merged_messages(
             all.clear();
         }
     }
-    all.into_iter().rev().filter_map(|(id, text)| format_prompt(id, text?, sys_locale)).collect()
+    all.into_iter().rev().filter_map(|(id, text)| format_prompt(id, text?)).collect()
 }
 
 pub(super) fn prepend_full(msgs: Vec<ForkableMessage>, full_label: &str, allow_full: bool) -> Vec<ForkableMessage> {
@@ -632,14 +621,13 @@ pub(super) fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage
         return (false, Rc::from([]));
     }
     let shown = transcript.map_or(0, |t| t.visible_len(revert));
-    let (locale_tag, full_label, sys_locale) =
-        (opencode_i18n::locale().tag(), opencode_i18n::t!("dialog.fork.full"), opencode_i18n::system_locale());
+    let (locale_tag, full_label) = (opencode_i18n::locale().tag(), opencode_i18n::t!("dialog.fork.full"));
     let t_stamp = match transcript {
         Some(t) => host.transcript_summary_version(session).map(|sv| Some(transcript_stamp(t, sv))),
         None => Some(None),
     };
     let key = t_stamp.map(|transcript| ForkCacheKey {
-        transcript, shown, history_gen, history_rev, history_len, complete, allow_full, locale_tag, full_label, sys_locale,
+        transcript, shown, history_gen, history_rev, history_len, complete, allow_full, locale_tag, full_label,
     });
     let mut reuse_options: Option<Rc<[ForkableMessage]>> = None;
     if let Some(key) = key
@@ -654,7 +642,7 @@ pub(super) fn cached_filtered(host: &dyn ForkHost) -> (bool, Rc<[ForkableMessage
     }
     let options = reuse_options.unwrap_or_else(|| {
         let (fetched, complete) = snapshot_for(fork, session);
-        Rc::from(prepend_full(merged_messages(transcript, shown, revert, fetched, complete, sys_locale), full_label, allow_full))
+        Rc::from(prepend_full(merged_messages(transcript, shown, revert, fetched, complete), full_label, allow_full))
     });
     let filtered = if query.is_empty() || options.is_empty() {
         Rc::clone(&options)

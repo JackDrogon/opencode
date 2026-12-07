@@ -423,13 +423,16 @@ pub(crate) fn apply_inbox(s: &mut App, ty: &str, data: &serde_json::Value, sid: 
     };
     if ty != "session.inbox.enqueued" {
         let id = data["inboxID"].as_str().unwrap_or("");
-        if ty == "session.inbox.delivered" { model::forget_inbox_payload(id); }
+        let stamped = ty == "session.inbox.delivered" && {
+            model::forget_inbox_payload(id);
+            opencode_feature_inbox::queue::stamp_delivered_user(&mut s.transcripts, sid, id, data)
+        };
         let relevant = s.inboxes.get(sid).is_some_and(|ib| {
             ib.items.iter().any(|i| i.id == id) || ib.waiting_notices().any(|n| n.id == id)
                 || ib.compaction.as_deref() == Some(id)
                 || (!id.is_empty() && ib.has_pending_list_read() && matches!(ty, "session.inbox.cancelled" | "session.inbox.delivered"))
         });
-        if !relevant { return settled; }
+        if !relevant { return settled || stamped; }
     }
     let change = s.inboxes.entry(sid.to_owned()).or_default().apply(ty, data);
     let finished = finish_inbox_lite(s, sid, change);

@@ -34,7 +34,7 @@ mod tool;
 pub(crate) mod transcript;
 pub mod turn;
 
-pub use assistant::{Assistant, AssistantCold};
+pub use assistant::{Assistant, AssistantCold, AssistantFinish};
 pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, prompt_extras_generation, retain_user_files_grace_detached, set_user_files, user_file_mentions, user_files, user_files_bytes};
 pub use automation::{AutomationAction, AutomationExpiry, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, AutomationUpdate, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
@@ -269,9 +269,17 @@ pub struct ToolPart {
     /// What the tool returned besides text, such as the image a `read` loaded (`None` when empty).
     pub files: Option<Box<[Attachment]>>,
     pub status: ToolStatus,
+    pub completed: OptTimestamp,
 }
 
 impl ToolPart {
+    pub fn end(&self) -> Option<i64> {
+        match self.status {
+            ToolStatus::Completed | ToolStatus::Error => self.completed.get(),
+            ToolStatus::Pending | ToolStatus::Running => None,
+        }
+    }
+
     #[inline] pub fn files(&self) -> &[Attachment] { self.files.as_deref().unwrap_or(&[]) }
     pub fn set_files(&mut self, files: Vec<Attachment>) { self.files = (!files.is_empty()).then(|| files.into_boxed_slice()); }
     /// Derived single-line tool title from `(name, payload.summary().input)`.
@@ -293,12 +301,24 @@ impl Part {
         files: Vec<Attachment>,
         payload: ToolPayload,
     ) -> Self {
+        Self::tool_with_completion(id, name, status, files, payload, None)
+    }
+
+    pub(super) fn tool_with_completion(
+        id: impl Into<Box<str>>,
+        name: impl AsRef<str>,
+        status: ToolStatus,
+        files: Vec<Attachment>,
+        payload: ToolPayload,
+        completed: Option<i64>,
+    ) -> Self {
         Self::Tool(Box::new(ToolPart {
             id: id.into(),
             name: intern_tool_name(name.as_ref()),
             payload,
             files: (!files.is_empty()).then(|| files.into_boxed_slice()),
             status,
+            completed: completed.into(),
         }))
     }
 }

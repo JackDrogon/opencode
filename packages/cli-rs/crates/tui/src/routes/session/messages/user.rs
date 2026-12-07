@@ -11,6 +11,7 @@ use regex::Regex;
 use super::super::find::{FindMatch, FindPartKey, find_ranges, paint_spans, wrapped_row};
 use super::images::{self, Images};
 use super::list::Context;
+use super::timestamp::ActivityTimestamp;
 
 use crate::prelude::*;
 
@@ -24,6 +25,7 @@ struct UserFind {
 pub struct User {
     root: View,
     text: Text,
+    timestamp: ActivityTimestamp,
     skills: View,
     files: View,
     images: Images,
@@ -97,6 +99,7 @@ impl User {
         Self {
             root,
             text,
+            timestamp: ActivityTimestamp::default(),
             skills,
             files,
             images,
@@ -128,6 +131,7 @@ impl User {
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageUser) {
         message.id.0.clone_into(&mut self.id.borrow_mut());
         let pending = crate::routes::session::queued::delivery(cx.state, cx.session, &message.id.0);
+        self.timestamp.update(cx, &self._body, 1, pending.is_none().then_some(message.time.created));
         let color = match pending {
             Some(_) => cx.theme.border.base,
             None => cx.agent_color(cx.session_agent.unwrap_or("build")),

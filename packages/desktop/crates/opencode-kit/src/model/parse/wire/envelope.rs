@@ -13,7 +13,7 @@ use super::{MessageStub, MessageStubKind, atom_f64, atom_into_cow};
 use crate::mention::{WireFileMentionRef, WireMetaAttachmentRef, WireSpanRef};
 use crate::model::attachment::{WireFileFields, WireFileSeq, record_user_files_from_wire};
 use crate::model::{
-    Assistant, AssistantCold, Compaction, CompactionStatus, Message, ModelRef, OptTimestamp,
+    Assistant, AssistantCold, AssistantFinish, Compaction, CompactionStatus, Message, ModelRef, OptTimestamp,
     PackedTokens, Part, ProseText, Retry, SharedStr, StepError, Tokens, forget_inbox_payload,
     intern_agent, intern_model, set_user_comments, set_user_created_pair,
 };
@@ -91,6 +91,7 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
         let mut id: Option<String> = None;
         let mut time = WireEnvTime::default();
         let mut cost = 0.0f64;
+        let mut finish = AssistantFinish::default();
         let mut tokens: Option<Tokens> = None;
         let mut model: Option<ModelRef> = None;
         let mut agent: Option<Cow<'de, str>> = None;
@@ -117,6 +118,7 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
                 "type" => ty = atom_into_cow(map.next_value::<Atom<'de>>()?),
                 "id" => id = map.next_value::<Atom<'de>>()?.into_string(),
                 "time" => time = map.next_value::<WireEnvTime>()?,
+                "finish" => finish = AssistantFinish::parse(map.next_value::<Atom<'de>>()?.as_str()),
                 "cost" => cost = atom_f64(&map.next_value::<Atom<'de>>()?).unwrap_or(0.0),
                 "tokens" => tokens = map.next_value::<WireTokens>()?.0,
                 "model" => model = map.next_value::<WireModel>()?.0,
@@ -198,6 +200,7 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
                 Some(Message::Assistant(Assistant {
                     id: id.unwrap_or_default(),
                     completed: OptTimestamp::from_option(completed),
+                    finish,
                     parts: parts.into(),
                     cost,
                     tokens: packed_tokens,

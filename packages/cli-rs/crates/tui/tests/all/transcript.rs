@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use opencode_api::generated::V2Event;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
-use opencode_local::cli_config::{Bounded, Debug, Info, Markdown, Scroll, Session, TurnTokens, Verbosity, Visibility};
+use opencode_local::cli_config::{
+    Bounded, Debug, Grouping, Info, Markdown, Scroll, Session, TurnTokens, Verbosity, Visibility,
+};
 use opencode_tui::Deps;
 use opentui::widget::Widget;
 use serde_json::{Value, json};
@@ -212,6 +214,143 @@ fn config_changes_reach_the_transcript_without_a_restart() {
     h.tui.keymap.dispatch("session.toggle.thinking", None);
     assert!(h.app.wait_until(WAIT, || !h.app.text().contains("Plan the fix.")), "{}", h.app.text());
     assert_eq!(h.tui.settings.info().session.and_then(|session| session.thinking), Some(Visibility::Hide));
+}
+
+// Fix the wall time, not the timezone of the process running this test.
+fn stamp_time(second: u64) -> u64 {
+    const AT: i64 = 1_715_938_200_000; // 2024-05-17 09:30:00, before applying the local offset
+    (AT - i64::from(opencode_util::time::Zone::Local.offset(AT)) * 1000) as u64 + second * 1000
+}
+
+fn stamp_rows(screen: &str) -> Vec<&str> {
+    stamp_lines(screen).map(|(_, second)| second).collect()
+}
+
+fn stamp_lines(screen: &str) -> impl Iterator<Item = (usize, &str)> {
+    screen.lines().filter_map(|line| {
+        let line = line.trim_end();
+        let (_, second) = line.split_once("2024-05-17 09:30:")?;
+        Some((line.chars().count(), second))
+    })
+}
+
+#[test]
+fn timestamps_show_prompt_creation_and_activity_completion_in_order() {
+    let messages = vec![
+        user("msg_1", stamp_time(1), "Timestamp prompt"),
+        assistant(
+            "msg_2",
+            stamp_time(2),
+            json!([
+                { "type": "reasoning", "text": "Consider the answer",
+                  "time": { "created": stamp_time(2), "completed": stamp_time(3) } },
+                { "type": "tool", "id": "call_read", "name": "read",
+                  "state": { "status": "completed", "input": { "filePath": "index.rs" }, "content": [] },
+                  "time": { "created": stamp_time(3), "completed": stamp_time(4) } },
+                { "type": "text", "text": "Here is the answer." },
+            ]),
+            Some(stamp_time(5)),
+        ),
+    ];
+    let session = Session { grouping: Some(Grouping::None), thinking: Some(Visibility::Show), ..medium() };
+    for width in [44, 90] {
+        let h = open(
+            width,
+            28,
+            "ses_timestamps",
+            messages.clone(),
+            Info { session: Some(session.clone()), ..Info::default() },
+        );
+        let screen = h.wait_for("Here is the answer.");
+        assert!(stamp_rows(&screen).is_empty(), "{screen}");
+
+        h.tui.keymap.dispatch("session.toggle.timestamps", None);
+        let screen = h.wait_for("2024-05-17 09:30:05");
+        assert_eq!(stamp_rows(&screen), ["01", "03", "04", "05"], "{screen}");
+        let activity_edges: Vec<_> = stamp_lines(&screen).skip(1).map(|(edge, _)| edge).collect();
+        assert_eq!(activity_edges, [activity_edges[0]; 3], "{screen}");
+
+        h.tui.keymap.dispatch("session.toggle.timestamps", None);
+        assert!(h.app.wait_until(WAIT, || stamp_rows(&h.app.text()).is_empty()), "{}", h.app.text());
+    }
+}
+
+#[test]
+fn timestamps_replace_a_collapsed_summary_with_its_members_when_opened() {
+    let messages = vec![
+        user("msg_1", stamp_time(1), "Timestamp prompt"),
+        assistant(
+            "msg_2",
+            stamp_time(2),
+            json!([
+                { "type": "tool", "id": "call_read", "name": "read",
+                  "state": { "status": "error", "input": { "filePath": "index.rs" },
+                             "error": { "type": "Error", "message": "Could not read" } },
+                  "time": { "created": stamp_time(3), "completed": stamp_time(6) } },
+                { "type": "reasoning", "text": "**Plan**\n\nConsider the answer",
+                  "time": { "created": stamp_time(2), "completed": stamp_time(4) } },
+                { "type": "text", "text": "Here is the answer." },
+            ]),
+            Some(stamp_time(8)),
+        ),
+        assistant(
+            "msg_3",
+            stamp_time(9),
+            json!([
+                { "type": "reasoning", "text": "A finished thought",
+                  "time": { "created": stamp_time(9), "completed": stamp_time(10) } },
+                { "type": "tool", "id": "call_running", "name": "read",
+                  "state": { "status": "running", "input": { "filePath": "running.rs" }, "metadata": {} },
+                  "time": { "created": stamp_time(10), "completed": stamp_time(11) } },
+            ]),
+            None,
+        ),
+    ];
+    let session = Session { timestamps: Some(true), grouping: Some(Grouping::None), ..Session::default() };
+    let h = open(90, 38, "ses_timestamps", messages, Info { session: Some(session), ..Info::default() });
+    let screen = h.wait_for("2024-05-17 09:30:08");
+    assert_eq!(stamp_rows(&screen), ["01", "06", "08"], "{screen}");
+
+    let summary = screen.lines().position(|line| line.contains("1 read")).unwrap_or_else(|| panic!("{screen}"));
+    h.app.click(8, summary as u16);
+    let screen = h.wait_for("+ Thought: Plan");
+    assert_eq!(stamp_rows(&screen), ["01", "06", "04", "08"], "{screen}");
+
+    let thought = screen.lines().position(|line| line.contains("+ Thought: Plan")).unwrap();
+    h.app.click(8, thought as u16);
+    let screen = h.wait_for("Consider the answer");
+    assert_eq!(stamp_rows(&screen), ["01", "06", "04", "08"], "{screen}");
+}
+
+#[test]
+fn timestamps_skip_nonfinal_replies_and_use_the_reply_end_for_an_unclosed_thought() {
+    let mut messages = vec![user("msg_1", stamp_time(1), "Timestamp prompt")];
+    for (index, finish) in ["tool-calls", "unknown", "error", "content-filter", "stop"].iter().enumerate() {
+        let mut step = assistant(
+            &format!("msg_{}", index + 2),
+            stamp_time(2 + index as u64),
+            json!([{ "type": "text", "text": if *finish == "stop" { " \n" } else { "Not a final answer" } }]),
+            Some(stamp_time(3 + index as u64)),
+        );
+        step["finish"] = json!(finish);
+        messages.push(step);
+    }
+    messages.push(assistant(
+        "msg_7",
+        stamp_time(10),
+        json!([{ "type": "reasoning", "text": "The stream did not close this thought" }]),
+        Some(stamp_time(12)),
+    ));
+    messages.push(assistant(
+        "msg_8",
+        stamp_time(13),
+        json!([{ "type": "text", "text": "The real final answer." }]),
+        Some(stamp_time(14)),
+    ));
+    let session = Session { timestamps: Some(true), thinking: Some(Visibility::Show), ..medium() };
+    let h = open(90, 38, "ses_timestamps", messages, Info { session: Some(session), ..Info::default() });
+    let screen = h.wait_for("2024-05-17 09:30:14");
+    assert_eq!(stamp_rows(&screen), ["01", "12", "14"], "{screen}");
 }
 
 #[test]

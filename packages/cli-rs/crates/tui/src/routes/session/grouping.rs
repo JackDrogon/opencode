@@ -15,6 +15,7 @@ use opencode_store::MessageKey;
 
 use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
+use super::messages::timestamp::{ActivityTimestamp, reasoning_end, tool_end};
 use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
@@ -527,11 +528,7 @@ pub enum Activity<'a> {
 impl Activity<'_> {
     fn active(&self, closed: bool, running: impl Fn(&str) -> bool) -> bool {
         match self {
-            Self::Thought(message, part) => {
-                !closed
-                    && part.time.as_ref().and_then(|time| time.completed).is_none()
-                    && message.time.completed.is_none()
-            }
+            Self::Thought(message, part) => !closed && reasoning_end(part, message).is_none(),
             Self::Tool(tool) => match &tool.state {
                 SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_) => true,
                 // A subagent's call completes once the child starts; it stays active while the child session runs.
@@ -654,6 +651,7 @@ struct Inner {
     root: View,
     header: View,
     body: View,
+    timestamp: ActivityTimestamp,
     /// The root group's permission-blocked rows, below it even when it is closed (`PendingEntries`).
     outside: View,
     level: usize,
@@ -729,6 +727,7 @@ impl GroupView {
             root,
             header,
             body,
+            timestamp: ActivityTimestamp::default(),
             outside,
             level,
             id: RefCell::default(),
@@ -814,6 +813,9 @@ impl GroupView {
             Kind::Instructions => self.instructions(cx, group, expanded),
             Kind::Agents => self.agents(cx, group, expanded, pending),
         };
+        let end =
+            if cx.timestamps && header.is_some() && mode.is_none() { group_end(cx, group, pending) } else { None };
+        inner.timestamp.update(cx, &inner.root, 2, end);
         inner.open.set(header.is_some() && mode.is_some());
         inner.paint(header);
         let children = mode.map_or(&[][..], |_| &group.children[..]);
@@ -850,11 +852,7 @@ impl GroupView {
         if let Some((message, part)) = thoughts.last() {
             match reasoning::summary(&reasoning::content(part)) {
                 Some(title) => *latest = Some(title),
-                None if part.time.as_ref().and_then(|time| time.completed).is_some()
-                    || message.time.completed.is_some() =>
-                {
-                    *latest = None
-                }
+                None if reasoning_end(part, message).is_some() => *latest = None,
                 None => {}
             }
         }
@@ -1075,6 +1073,22 @@ fn thought<'a>(
     }
 }
 
+/// A folded group has ended only once every activity inside has ended. Pending permission rows are shown separately.
+fn group_end(cx: &Context<'_>, group: &Group, pending: &[Spec]) -> Option<f64> {
+    let mut latest: Option<f64> = None;
+    for spec in group.entries().into_iter().filter(|spec| !pending.contains(spec)) {
+        let Spec::Part { message, part } = spec else { continue };
+        let Some(assistant) = cx.assistant(*message) else { continue };
+        let end = match part.resolve(assistant) {
+            Some(SessionMessageAssistantContentItem::Reasoning(part)) => reasoning_end(part, assistant),
+            Some(SessionMessageAssistantContentItem::Tool(part)) => tool_end(part),
+            _ => continue,
+        }?;
+        latest = Some(latest.map_or(end, |latest| latest.max(end)));
+    }
+    latest
+}
+
 fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
     let mut files: Vec<String> = entries
         .iter()
@@ -1168,7 +1182,7 @@ impl Inner {
                 (Child::Row(row), Node::Entry(spec)) => row.update(cx, spec),
                 (Child::Thought(view), Node::Entry(spec)) => {
                     if let Some((message, part)) = thought(cx, spec) {
-                        view.update(message, part, cx.conceal);
+                        view.update(cx, message, part);
                     }
                 }
                 (Child::Group(view), Node::Group(group)) => {
@@ -1391,6 +1405,7 @@ struct Thought {
     root: View,
     bar: View,
     markdown: Markdown,
+    timestamp: ActivityTimestamp,
     content: RefCell<String>,
     streaming: Cell<bool>,
 }
@@ -1406,8 +1421,15 @@ impl Thought {
             .border_color(cx.theme.decrease(&cx.theme.background.raised.base, 1))
             .padding_edge(Edge::Left, 1)
             .child(&markdown);
-        let root = View::new(cx.app).margin_edge(Edge::Top, 1).shrink(0.0).child(&bar);
-        Self { root, bar, markdown, content: RefCell::default(), streaming: Cell::new(true) }
+        let root = View::new(cx.app).column().margin_edge(Edge::Top, 1).shrink(0.0).child(&bar);
+        Self {
+            root,
+            bar,
+            markdown,
+            timestamp: ActivityTimestamp::default(),
+            content: RefCell::default(),
+            streaming: Cell::new(true),
+        }
     }
 
     fn restyle(&self, cx: &Context<'_>) {
@@ -1415,16 +1437,17 @@ impl Thought {
         opencode_tui_ui::markdown::restyle(&self.markdown, cx.theme, thought_colors(cx.theme), cx.thinking_syntax);
     }
 
-    fn update(&self, message: &SessionMessageAssistant, part: &SessionMessageAssistantReasoning, conceal: bool) {
+    fn update(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantReasoning) {
         let content = reasoning::content(part);
         self.root.visible(!content.is_empty());
-        self.markdown.conceal(conceal);
+        self.markdown.conceal(cx.conceal);
         if *self.content.borrow() != content {
             self.markdown.set_markdown(content.as_str());
             *self.content.borrow_mut() = content;
         }
-        let streaming =
-            part.time.as_ref().and_then(|time| time.completed).is_none() && message.time.completed.is_none();
+        let end = reasoning_end(part, message);
+        self.timestamp.update(cx, &self.root, 1, end);
+        let streaming = end.is_none();
         if self.streaming.replace(streaming) != streaming {
             self.markdown.streaming(streaming);
         }

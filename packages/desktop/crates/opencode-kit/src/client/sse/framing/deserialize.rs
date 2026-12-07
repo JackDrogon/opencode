@@ -360,6 +360,7 @@ fn finish_envelope(fields: EnvelopeFields<'_>) -> Result<BorrowedEvent<'_>, Enve
             };
             Ok(BorrowedEvent::PartLifecycle(BorrowedPartLifecycle {
                 kind: lifecycle_kind,
+                event_created: fields.created.and_then(|c| c.0),
                 location,
                 session_id,
                 assistant_message_id,
@@ -505,6 +506,7 @@ fn finish_envelope(fields: EnvelopeFields<'_>) -> Result<BorrowedEvent<'_>, Enve
             };
             Ok(BorrowedEvent::ToolEvent(BorrowedToolEvent {
                 kind: tool_kind,
+                event_created: fields.created.and_then(|c| c.0),
                 location,
                 session_id,
                 assistant_message_id,

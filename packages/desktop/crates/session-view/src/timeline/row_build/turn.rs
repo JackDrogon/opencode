@@ -124,8 +124,10 @@ mod ops {
             };
             stamp_cache::store(self, c.t, c.spec, c.proj, c.ctx, a.write, a.ver_hash, a.dep_end, a.math, a.math, None, ids);
         }
-        fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-            c.spec.wrap_question(self, id, status, payload, crate::question_row::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
+        fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload, end: Option<i64>) -> El {
+            let body = crate::question_row::view(self, p, &c.t.session, id, status, payload);
+            let end = end.filter(|_| <S as TimelineHost>::transcript_timestamps(self));
+            c.spec.wrap_question(self, id, status, payload, crate::timestamps::after(p, body, end).pt(c.span.pt))
         }
         fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta) {
             stream_key::reasoning_scan_and_meta(self, c.t, a.mi, a.pi, a.msg, &c.spec.key, a.body, a.part_streaming, c.ctx.fade, a.pace)

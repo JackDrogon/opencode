@@ -375,6 +375,7 @@ pub(in crate::client) struct BorrowedToolProgress<'a> {
 /// SSE frame keeping optional `native` as a raw JSON slice without building a `Value` DOM.
 pub(in crate::client) struct BorrowedPartLifecycle<'a> {
     pub kind: PartLifecycleKind,
+    pub event_created: Option<i64>,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,
@@ -398,6 +399,7 @@ pub(in crate::client) struct BorrowedUsageUpdated<'a> {
 /// + `ColdStr` compression.
 pub(in crate::client) struct BorrowedToolEvent<'a> {
     pub kind: ToolEventKind,
+    pub event_created: Option<i64>,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,

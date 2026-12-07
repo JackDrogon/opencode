@@ -685,7 +685,7 @@ pub(super) fn shell_step(id: &str, m: &Value) -> super::Assistant {
         id: id.to_owned(),
         completed: super::OptTimestamp::from_option(m["time"]["completed"].as_i64()),
         created: m["time"]["created"].as_i64().unwrap_or(0),
-        parts: vec![super::Part::tool(id, "shell", status, Vec::new(), payload)].into(),
+        parts: vec![super::Part::tool_with_completion(id, "shell", status, Vec::new(), payload, m["time"]["completed"].as_i64())].into(),
         ..Default::default()
     }
 }

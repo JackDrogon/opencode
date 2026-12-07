@@ -92,7 +92,8 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
         Vec::new()
     };
     let turn_media = if !interrupted { reply.and_then(|i| render_turn_media(s, p, t, i)) } else { None };
-    super::wrap_tail(lane, turn_media, plugin_footer)
+    let tail = super::wrap_tail(lane, turn_media, plugin_footer);
+    super::with_answer_time(p, t, reply, s.transcript_timestamps() && shown && !interrupted, tail)
 }
 
 /// The 20 pt Copy icon button: wired for press when `enabled`, inert placeholder while hidden so

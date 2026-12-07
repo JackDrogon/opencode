@@ -7,6 +7,7 @@ use opencode_tui_ui::motion::Spinner;
 use opentui::widget::Markdown;
 
 use super::list::{Context, Switch};
+use super::timestamp::{ActivityTimestamp, reasoning_end};
 use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
@@ -20,6 +21,7 @@ struct Inner {
     header: View,
     body: View,
     markdown: Markdown,
+    timestamp: ActivityTimestamp,
     /// Whether the inline math hook is on: once the text first may hold inline math.
     hooked: Cell<bool>,
     state: RefCell<State>,
@@ -82,6 +84,7 @@ impl Reasoning {
             header,
             body,
             markdown,
+            timestamp: ActivityTimestamp::default(),
             hooked: Cell::new(false),
             state: RefCell::default(),
             expanded: cx.toggles.switch(),
@@ -126,9 +129,10 @@ impl Reasoning {
         self.0.expanded.key(format!("reasoning {} {}", message.id, place.unwrap_or_default()));
         let content = shown(part);
         let time = part.time.as_ref();
-        let done = time.and_then(|time| time.completed).is_some() || message.time.completed.is_some();
-        let end = time.and_then(|time| time.completed).or(message.time.completed);
+        let end = reasoning_end(part, message);
+        let done = end.is_some();
         let start = time.map_or(message.time.created, |time| time.created);
+        self.0.timestamp.update(cx, &self.0.root, 2, end);
         let markdown = &self.0.markdown;
         if !self.0.hooked.get() && opencode_tui_ui::markdown::may_hold_math(&content, cx.renderers) {
             opencode_tui_ui::markdown::inline_hook(markdown, cx.renderers, |spans, _| spans);

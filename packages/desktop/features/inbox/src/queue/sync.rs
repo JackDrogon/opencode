@@ -5,6 +5,21 @@ use opencode_kit::model::{self, Delivery, InboxChange, InboxItem, Message};
 use super::machine::{AdmittedPose, Event, Operation};
 use super::{QueueHost, send_failed, step_queue, transfer};
 
+/// Records the server's `session.inbox.delivered` `eventCreated` timestamp on `id`
+/// (matching `packages/core/src/session/projector.ts`), touching `sid`'s transcript revision
+/// when the message is already present so timeline timestamps refresh immediately.
+pub fn stamp_delivered_user(transcripts: &mut std::collections::HashMap<String, opencode_kit::model::Transcript>, sid: &str, id: &str, data: &serde_json::Value) -> bool {
+    if id.is_empty() { return false; }
+    let Some(created) = data["eventCreated"].as_i64().filter(|&at| at > 0) else { return false };
+    if model::user_created(id) == Some(created) { return false; }
+    model::set_user_created(id, created);
+    if let Some(t) = transcripts.get_mut(sid) && t.contains_id(id) {
+        t.bump_structural_rev();
+        return true;
+    }
+    false
+}
+
 /// `session.inbox.*` in the server's copy (`App::apply_shared`): a delivered prompt joins
 /// the end of the transcript, where the server puts it.
 pub fn apply_inbox(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
@@ -25,8 +40,10 @@ pub fn apply_inbox(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value,
     };
     if ty != "session.inbox.enqueued" {
         let id = data["inboxID"].as_str().unwrap_or("");
+        let mut stamped_delivered = false;
         if ty == "session.inbox.delivered" {
             model::forget_inbox_payload(id);
+            stamped_delivered = stamp_delivered_user(host.transcripts_mut(), sid, id, data);
         }
         let relevant = host.inboxes().get(sid).is_some_and(|inbox| {
             inbox.items.iter().any(|i| i.id == id)
@@ -36,7 +53,7 @@ pub fn apply_inbox(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value,
                     && matches!(ty, "session.inbox.cancelled" | "session.inbox.delivered"))
         });
         if !relevant {
-            return settled;
+            return settled || stamped_delivered;
         }
     }
     let change = host.inboxes_mut().entry(sid.to_owned()).or_default().apply(ty, data);
@@ -85,6 +102,7 @@ pub(super) fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxCha
                 && !t.contains_id(&item.id)
             {
                 t.messages.push(Message::User { id: item.id, text: item.text.into() });
+                t.bump_structural_rev();
             }
             true
         }

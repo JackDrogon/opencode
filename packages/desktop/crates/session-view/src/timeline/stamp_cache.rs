@@ -190,6 +190,7 @@ impl TimelineRowCtx {
                 screen_reader: s.screen_reader(),
                 springing: crate::disclosure::springing(s),
                 transcript_media: s.transcript_media(),
+                transcript_timestamps: s.transcript_timestamps(),
                 sources_enabled: s.sources_enabled(),
                 has_more_above: s.more_above(session),
                 dynamic_hash,

@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
 import { Locale } from "../../src/util/locale"
 
+test("formats local time as zero-padded 24-hour YYYY-MM-DD HH:mm:ss", () => {
+  expect(Locale.timestamp(new Date(2024, 2, 5, 14, 7, 9).getTime())).toBe("2024-03-05 14:07:09")
+  expect(Locale.timestamp(new Date(2025, 8, 1, 4, 3, 2).getTime())).toBe("2025-09-01 04:03:02")
+})
+
 test("truncates text from the right by terminal width", () => {
   expect(Locale.truncateWidth("abcdefgh", 5)).toBe("abcd…")
   expect(Locale.truncateWidth("ab界cd", 5)).toBe("ab界…")

@@ -118,12 +118,13 @@ fn parse_part(c: &Value) -> Option<Part> {
                 ran,
                 settled,
             );
-            Part::tool(
+            Part::tool_with_completion(
                 c["id"].as_str().unwrap_or(""),
                 name,
                 status,
                 parse_attachments(content),
                 payload,
+                c["time"]["completed"].as_i64(),
             )
         }
         _ => return None,
@@ -208,6 +209,7 @@ pub(super) fn assistant_of(
     Assistant {
         id: s(&m["id"]),
         completed: OptTimestamp::from_option(completed),
+        finish: super::AssistantFinish::parse(m["finish"].as_str()),
         parts: parts.into(),
         cost: m["cost"].as_f64().unwrap_or(0.0),
         tokens,

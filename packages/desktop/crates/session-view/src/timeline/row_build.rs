@@ -56,10 +56,17 @@ fn user_images_has_words(s: &dyn ops::RowBuildOps, t: &Transcript, id: &str) -> 
 
 fn build_user_images(s: &dyn ops::RowBuildOps, p: &Pal, t: &Transcript, proj: &Projection, id: &str, pt: f32) -> El {
     let images = s.attachments_view(p, id).map_or_else(col, |a| col().w_full().child(a)).pt(pt);
+    let message = t.hot_index_of(id).and_then(|i| t.messages.get(i));
+    let file_only = || model::user_comments(id).is_empty() && !user_images_has_words(s, t, id);
+    let created = (s.transcript_timestamps()
+        && matches!(message, Some(Message::User { .. }))
+        && file_only())
+    .then(|| model::user_created(id))
+    .flatten();
+    let images = images.children(created.map(|ms| crate::timestamps::row_at(p, ms)));
     if let Some(status) = s.user_status(p, id)
         && parts::pending_tail(proj) != Some(id)
-        && model::user_comments(id).is_empty()
-        && !user_images_has_words(s, t, id)
+        && file_only()
     {
         images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
     } else {
@@ -472,6 +479,7 @@ mod ops {
         fn media_store(&self) -> &MediaStore;
         fn message_footer_version(&self) -> u64;
         fn transcript_media(&self) -> bool;
+        fn transcript_timestamps(&self) -> bool;
         fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64;
         fn clock(&self) -> f64;
         fn knobs(&self) -> &rune_knobs::Knobs;
@@ -538,6 +546,7 @@ mod ops {
         fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
         fn message_footer_version(&self) -> u64 { <S as TimelineHost>::message_footer_version(self) }
         fn transcript_media(&self) -> bool { <S as TimelineHost>::transcript_media(self) }
+        fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
         fn turn_media_stamp(&self, t: &Transcript, idx: usize, media_cfg: u64, detail: Detail) -> u64 { crate::media::turn::turn_media_stamp(self, t, idx, media_cfg, detail) }
         fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
         fn knobs(&self) -> &rune_knobs::Knobs { <S as TimelineHost>::knobs(self) }

@@ -361,6 +361,20 @@ impl Inner {
                 },
             ),
             command(
+                "session.toggle.timestamps",
+                if tui.config().timestamps { "Hide timestamps" } else { "Show timestamps" },
+                |_, tui| {
+                    settings::update(tui, |draft| {
+                        // Another client can have written the preference since this command was registered.
+                        let path = &["session", "timestamps"];
+                        let current = draft[path[0]][path[1]].as_bool().unwrap_or(false);
+                        settings::set_path(draft, path, Value::Bool(!current));
+                    });
+                },
+            )
+            .palette()
+            .slash("timestamps"),
+            command(
                 "session.verbosity.cycle",
                 &format!("Verbosity: {}", opencode_tui_ui::locale::titlecase(verbosity.as_str())),
                 |_, tui| {
@@ -418,6 +432,7 @@ impl Inner {
                 "session.last",
                 "session.toggle.scrollbar",
                 "session.toggle.exploration_grouping",
+                "session.toggle.timestamps",
                 "session.verbosity.cycle",
                 "session.messages_last_user",
                 "session.message.next",

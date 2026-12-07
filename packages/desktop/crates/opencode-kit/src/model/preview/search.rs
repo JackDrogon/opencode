@@ -177,6 +177,9 @@ fn visit_assistant(
     for _ in 0..r.n()? {
         r.str_slice()?;
     }
+    if version >= 9 {
+        r.b()?;
+    }
     if collect {
         let body = if multi { joined.as_str() } else { first.unwrap_or("") };
         if !body.is_empty() {
@@ -210,6 +213,9 @@ fn visit_part<'a>(r: &mut R<'a>, version: u8) -> Option<Option<&'a str>> {
                 skip_opt_str(r)?;
                 skip_opt_str(r)?;
                 r.oi()?;
+                if version >= 9 {
+                    r.oi()?;
+                }
             }
             None
         }

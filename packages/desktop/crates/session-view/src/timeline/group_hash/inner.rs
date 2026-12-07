@@ -416,6 +416,7 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
                         &*t.id,
                         &t.name,
                         std::mem::discriminant(&t.status),
+                        t.completed,
                         t.files().len(),
                         sum.input.input_hash,
                         sum.metadata_hash,

@@ -35,10 +35,27 @@ impl AssistantCold {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AssistantFinish {
+    #[default]
+    Other,
+    Answer,
+}
+
+impl AssistantFinish {
+    pub(super) fn parse(value: Option<&str>) -> Self {
+        match value {
+            None | Some("" | "tool-calls" | "unknown" | "error" | "content-filter") => Self::Other,
+            Some(_) => Self::Answer,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Assistant {
     pub id: String,
     pub completed: OptTimestamp,
+    pub finish: AssistantFinish,
     pub parts: Parts,
     pub cost: f64,
     /// Inline 32-bit step tokens; counters exceeding `u32::MAX` spill into `cold.tokens_overflow`.
@@ -70,6 +87,14 @@ const _: () = {
 };
 
 impl Assistant {
+    pub fn final_answer_end(&self) -> Option<i64> {
+        let end = self.completed.get()?;
+        (self.finish == AssistantFinish::Answer
+            && !self.has_error()
+            && self.parts.iter().any(|part| matches!(part, Part::Text { text } if !text.is_blank())))
+        .then_some(end)
+    }
+
     pub fn part_gen(&self, part: usize) -> Option<NonZeroU64> {
         self.parts.gen_of(part)
     }

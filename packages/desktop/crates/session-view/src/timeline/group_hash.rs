@@ -238,7 +238,7 @@ pub(crate) fn detail_part_hash(p: &Part) -> u64 {
     match p {
         Part::Tool(t) => {
             let files = t.files();
-            (0u8, &*t.id, &t.name, std::mem::discriminant(&t.status), files.len()).hash(&mut h);
+            (0u8, &*t.id, &t.name, std::mem::discriminant(&t.status), t.completed, files.len()).hash(&mut h);
             for f in files {
                 let inline = f.media.is_none().then(|| f.bytes.as_ptr() as usize);
                 (&f.mime, &f.name, &f.media, f.bytes.len(), inline).hash(&mut h);
@@ -456,7 +456,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, session: &str, steps: &[St
     inner::calls_aux_stamp(s, session, steps)
 }
 
-pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 5], u64, [u64; 2]);
+pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 6], u64, [u64; 2]);
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], [bool; 2]);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 6], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, u64, Option<(u8, Option<i64>, bool)>);

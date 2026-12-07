@@ -171,6 +171,7 @@ impl Transcript {
                         } else {
                             ToolStatus::Error
                         };
+                        tool.completed = super::super::OptTimestamp::some(now);
                         tool.payload.apply_prepared_finish(&tool.name, finish);
                         if !finish.files.is_empty() {
                             tool.set_files(finish.files.clone());
@@ -268,6 +269,7 @@ impl Transcript {
         mid: &str,
         ty: &str,
         d: &Value,
+        now: i64,
     ) -> Option<usize> {
         let mut invalidate = false;
         let hit = self.with_assistant_mut(mid, |a| {
@@ -283,6 +285,7 @@ impl Transcript {
                     } else {
                         ToolStatus::Error
                     };
+                    tool.completed = super::super::OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
                     tool.payload.finish_call(
                         &tool.name,
                         d["metadata"].is_object().then_some(&d["metadata"]),

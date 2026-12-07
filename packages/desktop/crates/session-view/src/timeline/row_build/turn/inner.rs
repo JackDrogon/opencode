@@ -111,7 +111,7 @@ pub(super) trait TurnRowOps: 'static {
     fn copied_stamp(&self) -> u64;
     fn code_blocks_version(&self) -> u64;
     fn store_plain(&self, c: &TurnCall<'_>, a: StorePlain, action_id: Option<&str>);
-    fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El;
+    fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload, end: Option<i64>) -> El;
     fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta);
     fn diagram_open_id(&self) -> Option<u64>;
     fn build_thought(&self, c: &TurnCall<'_>, p: &Pal, steps: &[Step<'_>], meta: &[ThoughtStreamMeta], a: ThoughtBuildArgs) -> El;
@@ -427,7 +427,7 @@ fn memo_question_row(
     at: Loc,
 ) -> Option<El> {
     let TurnSpan { start, pt, .. } = c.span;
-    let (mi, Some(Step::Tool { id, status, payload, .. })) =
+    let (mi, Some(Step::Tool { id, status, payload, end, .. })) =
         hash::step_at(c.t, start, at)
     else {
         return None;
@@ -451,7 +451,7 @@ fn memo_question_row(
         s.store_plain(c, StorePlain { write, ver_hash, dep_end: mi + 1, math: false }, Some(id));
     }
     Some(c.spec.memo_row_hashed(p, c.shell, ver_hash, || {
-        s.build_question(c, p, id, status, payload)
+        s.build_question(c, p, id, status, payload, end.get())
     }))
 }
 
@@ -494,8 +494,8 @@ fn memo_thought_row(
         let mut h = DefaultHasher::new();
         1u8.hash(&mut h);
         for (i, (st, loc)) in steps.iter().zip(group.iter()).enumerate() {
-            if let Step::Thought { msg, index, body, took_ms, started } = st {
-                let part_streaming = live && took_ms.is_none();
+            if let Step::Thought { msg, index, body, took_ms, started, end } = st {
+                let part_streaming = live && end.is_none();
                 if !part_streaming && body.is_settled() {
                     let m = body.may_have_math();
                     let d = body.may_have_mermaid();
@@ -512,6 +512,7 @@ fn memo_thought_row(
                         d,
                         took_ms,
                         started,
+                        end,
                     )
                         .hash(&mut h);
                 } else {
@@ -550,6 +551,7 @@ fn memo_thought_row(
                         meta.trim.map(f32::to_bits),
                         took_ms,
                         started,
+                        end,
                     )
                         .hash(&mut h);
                     stream_meta.resize(i, ThoughtStreamMeta::default());

@@ -61,6 +61,7 @@ pub struct ScrollAnchor {
 struct RowSettings {
     conceal: bool,
     tps: bool,
+    timestamps: bool,
     turn_tokens: Option<TurnTokens>,
     image_preview: bool,
     /// The `rich_media` flag.
@@ -74,6 +75,7 @@ impl RowSettings {
         Self {
             conceal: session.markdown.unwrap_or(MarkdownMode::Rendered) == MarkdownMode::Rendered,
             tps: config.tps,
+            timestamps: config.timestamps,
             turn_tokens: config
                 .info
                 .debug
@@ -2331,6 +2333,7 @@ impl Inner {
             groups: &self.groups,
             toggles: &self.toggles,
             tps: view.tps,
+            timestamps: view.timestamps,
             verbose_tokens: view.turn_tokens == Some(TurnTokens::Verbose),
             mode: tui.theme.borrow().mode(),
             width: tui.app.size().0,
@@ -2995,6 +2998,7 @@ pub struct Context<'a> {
     pub groups: &'a Rc<grouping::Settings>,
     pub toggles: &'a Toggles,
     pub tps: bool,
+    pub(crate) timestamps: bool,
     /// `debug.turn_tokens` is `verbose`.
     pub verbose_tokens: bool,
     /// Whether the transcript shows images, and with rich media the files tools return (`useTranscriptMedia`).

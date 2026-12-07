@@ -5,6 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use rune_i18n::{DateSkeleton, LocaleFormats, TimeZone};
+
 use crate::{I18N, Key, PluralKey, key, plural_key, t};
 
 static USE_24_HOUR: AtomicBool = AtomicBool::new(false);
@@ -18,6 +20,20 @@ pub fn set_24_hour(enabled: bool) {
 /// Whether 12-hour locale patterns are currently overridden to 24-hour time.
 pub fn uses_24_hour() -> bool {
     USE_24_HOUR.load(Ordering::Relaxed)
+}
+
+/// Full local wall-clock timestamp (`YYYY-MM-DD HH:mm:ss`), independent of the app language.
+pub fn timestamp(ms: i64) -> String {
+    thread_local! {
+        // This fixed locale supplies ISO date order and Latin digits on native and in Intl.
+        static ISO: LocaleFormats = LocaleFormats::new("sv-SE");
+    }
+    ISO.with(|fmt| {
+        let mut date = fmt.date(ms, DateSkeleton::YMd, TimeZone::Local);
+        date.push(' ');
+        date.push_str(&fmt.time(ms, DateSkeleton::Hms, TimeZone::Local));
+        date
+    })
 }
 
 /// A wall-clock moment in its own time zone, as the platform reports local time.

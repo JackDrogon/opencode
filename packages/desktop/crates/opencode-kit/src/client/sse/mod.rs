@@ -428,6 +428,7 @@ fn prepare_part_lifecycle(
     };
     Incoming::PartLifecycle(StreamPartLifecycle {
         kind: lc.kind,
+        event_created: lc.event_created,
         session_id: lc.session_id.into_owned(),
         assistant_message_id: lc.assistant_message_id.into_owned(),
         ordinal: lc.ordinal,
@@ -646,6 +647,7 @@ fn prepare_tool_event(
     };
     Incoming::ToolEvent(Arc::new(PreparedToolEvent {
         kind: te.kind,
+        event_created: te.event_created,
         session_id: te.session_id.into_owned(),
         assistant_message_id: te.assistant_message_id.into_owned(),
         id: te.id.into_owned(),
@@ -756,8 +758,11 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
     {
         data["eventCreated"] = v["created"].clone();
     }
-    // Match the server's step boundaries, including streamed frames that miss the fast path.
-    if matches!(ty.as_str(), "session.step.first-token" | "session.step.streamed")
+    // Match the server's step boundaries, including streamed frames that miss the fast path,
+    // and delivered inbox prompts (whose `created` is the server message's `time.created`).
+    if matches!(ty.as_str(), "session.step.first-token" | "session.step.streamed" | "session.step.ended"
+        | "session.step.failed" | "session.tool.success" | "session.tool.failed" | "session.reasoning.ended"
+        | "session.inbox.delivered")
         && let Some(created) = v.get("created").and_then(framing::created_ms)
         && data.is_object()
     {
