@@ -58,7 +58,8 @@ export function createSessionRows(
   const turnTokens = () => Boolean(config.data.debug?.turn_tokens)
   const verbosity = () => config.data.session?.verbosity ?? defaultVerbosity
 
-  function reduce() {
+  /** The messages the projection lists, and the inputs among them still waiting for delivery. */
+  function projected() {
     const messages = data.session.message.list(sessionID())
     const inputs = new Set(data.session.input.list(sessionID()))
     const pending = data.session.pending.list(sessionID())
@@ -66,8 +67,14 @@ export function createSessionRows(
       pending.flatMap((item) => (item.type === "user" && item.delivery === "queue" ? [item.id] : [])),
     )
     const visible = queued.size === 0 ? messages : messages.filter((message) => !queued.has(message.id))
-    const boundary = revertBoundary()
-    const rows = reduceSessionRows(beforeRevert(visible, boundary), inputs, turnTokens(), verbosity())
+    return { messages, inputs, pending, shown: beforeRevert(visible, revertBoundary()) }
+  }
+
+  function reduce() {
+    const { messages, inputs, pending, shown } = projected()
+    // As in v1, the footer follows the session's latest step even while a staged revert hides it.
+    const latest = messages.findLast((message) => message.type === "assistant")?.id
+    const rows = reduceSessionRows(shown, inputs, turnTokens(), verbosity(), latest)
     partitionPending(rows, pendingPermissions())
     const position = rows.findIndex((row) => row.type === "message" && inputs.has(row.messageID))
     rows.splice(
@@ -198,41 +205,51 @@ export function createSessionRows(
       }),
     )
 
-  const appendPart = (ref: PartRef, part: AppendPart) =>
+  const appendPart = (ref: PartRef, part: AppendPart) => {
+    if (hasPart(rows, ref)) {
+      if (part.type !== "reasoning" || part.time?.completed === undefined) return
+      setRows(
+        produce((draft) => {
+          const row = draft.find(
+            (row) =>
+              row.type === "group" &&
+              row.kind === "reasoning" &&
+              groupRefs(row).some((item) => item.messageID === ref.messageID && item.partID === ref.partID),
+          )
+          if (row?.type === "group" && row.kind === "reasoning") row.completed = true
+        }),
+      )
+      return
+    }
+    // While no message follows the step in the order the projection lists them, the projection ends with the step's
+    // parts and its footer, so a new part goes just above the footer. Once one does, delivered or still pending (such
+    // as an instruction a read loaded or a client steered in), the projection may group the rows on both sides of the
+    // footer, so let the projection place the part, once the part is in the step.
+    if (followedByMessage(ref.messageID)) {
+      if (shownInStep(ref)) rebuild()
+      return
+    }
     setRows(
       produce((draft) => {
-        if (!hasPart(draft, ref)) {
-          append(draft, ref, part, queuedStart(draft), verbosity())
-          return
-        }
-        if (part.type !== "reasoning" || part.time?.completed === undefined) return
-        const row = draft.find(
-          (row) =>
-            row.type === "group" &&
-            row.kind === "reasoning" &&
-            groupRefs(row).some((item) => item.messageID === ref.messageID && item.partID === ref.partID),
-        )
-        if (row?.type === "group" && row.kind === "reasoning") row.completed = true
+        const footer = draft.findLastIndex((row) => row.type === "assistant-footer" && row.messageID === ref.messageID)
+        append(draft, ref, part, footer === -1 ? queuedStart(draft) : footer, verbosity())
       }),
     )
+  }
 
-  const appendFooter = (messageID: string) =>
-    setRows(
-      produce((draft) => {
-        if (draft.some((row) => row.type === "assistant-footer" && row.messageID === messageID)) return
-        const index = queuedStart(draft)
-        completePrevious(draft, index)
-        draft.splice(index, 0, { type: "assistant-footer", messageID })
-      }),
-    )
+  const followedByMessage = (messageID: string) => {
+    const { inputs, shown } = projected()
+    const { ordered } = projectionOrder(shown, inputs)
+    const index = ordered.findIndex((message) => message.id === messageID)
+    return index !== -1 && index < ordered.length - 1
+  }
 
-  const removeFooter = (messageID: string) =>
-    setRows(
-      produce((draft) => {
-        const index = draft.findIndex((row) => row.type === "assistant-footer" && row.messageID === messageID)
-        if (index !== -1) draft.splice(index, 1)
-      }),
-    )
+  // A delta the data layer dropped or left blank adds no row, so it must not reproject the session.
+  const shownInStep = (ref: PartRef) => {
+    const message = data.session.message.get(sessionID(), ref.messageID)
+    const part = message?.type === "assistant" ? resolvePart(message, ref.partID) : undefined
+    return part !== undefined && isShown(part)
+  }
 
   const isPending = (messageID: string) => {
     const message = data.session.message.get(sessionID(), messageID)
@@ -257,6 +274,11 @@ export function createSessionRows(
         (event.data.item.type === "synthetic" && event.data.item.payload.description?.trim()))
     )
       appendMessage(event.data.inboxID)
+  }
+  // Project step boundaries from the updated messages so moving the latest footer
+  // also restores any grouping that would otherwise straddle its old position.
+  const stepChanged = (event: { data: { sessionID: string } }) => {
+    if (event.data.sessionID === sessionID()) rebuild()
   }
   const subscriptions = [
     data.on("session.inbox.enqueued", input),
@@ -300,22 +322,10 @@ export function createSessionRows(
           { type: "tool", name: event.data.name },
         )
     }),
-    data.on("session.retry.scheduled", (event) => {
-      if (event.data.sessionID === sessionID()) appendFooter(event.data.assistantMessageID)
-    }),
-    data.on("session.step.started", (event) => {
-      if (event.data.sessionID === sessionID()) removeFooter(event.data.assistantMessageID)
-    }),
-    data.on("session.step.ended", (event) => {
-      if (event.data.sessionID !== sessionID() || ["tool-calls", "unknown"].includes(event.data.finish)) return
-      appendFooter(event.data.assistantMessageID)
-      if (turnTokens()) rebuild()
-    }),
-    data.on("session.step.failed", (event) => {
-      if (event.data.sessionID !== sessionID()) return
-      appendFooter(event.data.assistantMessageID)
-      if (turnTokens()) rebuild()
-    }),
+    data.on("session.retry.scheduled", stepChanged),
+    data.on("session.step.started", stepChanged),
+    data.on("session.step.ended", stepChanged),
+    data.on("session.step.failed", stepChanged),
   ]
   onCleanup(() => subscriptions.forEach((unsubscribe) => unsubscribe()))
 
@@ -345,10 +355,10 @@ export function reduceSessionRows(
   inputs = new Set<string>(),
   turnTokens = false,
   verbosity: Verbosity = defaultVerbosity,
+  /** The session's latest assistant step, which carries a footer while its turn goes on. */
+  latest = messages.findLast((message) => message.type === "assistant")?.id,
 ) {
-  const isInput = (message: SessionMessageInfo) => inputs.has(message.id)
-  const pendingCompactions = messages.filter((message) => message.type === "compaction" && message.status === "running")
-  const pending = new Set([...pendingCompactions.map((message) => message.id), ...inputs])
+  const { pending, ordered } = projectionOrder(messages, inputs)
   const usage = turnTokens
     ? { steps: [] as SessionMessageAssistant[], previousTurnCache: undefined as CacheUsage | undefined }
     : undefined
@@ -372,11 +382,7 @@ export function reduceSessionRows(
   }
   // An execution failure that repeats the error of the turn's last step or compaction is already on screen.
   let shownError: SessionMessageAssistant["error"]
-  const entries = [
-    ...messages.filter((message) => !pending.has(message.id)),
-    ...pendingCompactions,
-    ...messages.filter(isInput),
-  ].reduce<ProjectionEntry[]>((rows, message) => {
+  const entries = ordered.reduce<ProjectionEntry[]>((rows, message) => {
     if (message.type !== "assistant") {
       if (message.type === "idle") {
         if (message.error && (message.error.type !== shownError?.type || message.error.message !== shownError.message))
@@ -401,21 +407,41 @@ export function reduceSessionRows(
     const ordinals = { text: 0, reasoning: 0 }
     message.content.forEach((part) => {
       const partID = part.type === "tool" ? part.id : `${part.type}:${ordinals[part.type]++}`
-      if ((part.type === "text" || part.type === "reasoning") && !part.text.trim()) return
+      if (!isShown(part)) return
       rows.push({
         entry: { type: "part", ref: { messageID: message.id, partID } },
         part,
         path: partPath(part, verbosity),
       })
     })
-    const terminal = (message.finish && !["tool-calls", "unknown"].includes(message.finish)) || message.error
-    if (terminal || message.retry) {
-      rows.push({ entry: { type: "assistant-footer", messageID: message.id } })
+    const terminal = endsTurn(message)
+    const closesPrevious = terminal || message.retry !== undefined
+    if (closesPrevious || message.id === latest) {
+      rows.push({ entry: { type: "assistant-footer", messageID: message.id }, closesPrevious })
     }
     if (terminal && legacy) flushTurn(rows)
     return rows
   }, [])
   return projectEntries(entries)
+}
+
+/** The order the projection lists messages in: delivered messages, then running compactions, then pending inputs. */
+function projectionOrder(messages: SessionMessageInfo[], inputs: Set<string>) {
+  const pendingCompactions = messages.filter((message) => message.type === "compaction" && message.status === "running")
+  const pending = new Set([...pendingCompactions.map((message) => message.id), ...inputs])
+  const ordered = [
+    ...messages.filter((message) => !pending.has(message.id)),
+    ...pendingCompactions,
+    ...messages.filter((message) => inputs.has(message.id)),
+  ]
+  return { pending, ordered }
+}
+
+/** Whether a step ends its turn: it failed, or finished for a reason other than handing over to its tools. */
+export function endsTurn(message: SessionMessageAssistant) {
+  return (
+    message.error !== undefined || (message.finish !== undefined && !["tool-calls", "unknown"].includes(message.finish))
+  )
 }
 
 export function cacheReuseDrop(previous: CacheUsage | undefined, current: CacheUsage) {
@@ -477,6 +503,11 @@ function rowBoundaryMessageID(row: SessionRow, messages: Map<string, SessionMess
   if (!messageID) return undefined
   const message = messages.get(messageID)
   if (message?.type === "assistant") return message.id
+}
+
+/** Tools always show; text and thoughts show once they have visible text. */
+function isShown(part: SessionMessageAssistant["content"][number]) {
+  return part.type === "tool" || part.text.trim() !== ""
 }
 
 export function resolvePart(message: SessionMessageAssistant, partID: string) {

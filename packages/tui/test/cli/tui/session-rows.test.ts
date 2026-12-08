@@ -195,7 +195,7 @@ test("assigns assistant boundaries to the first rendered row instead of the firs
   ]
   const rows = reduceSessionRows(messages)
 
-  expect(messageBoundaryIDs(rows, messages)).toEqual(["user-1", "assistant-1", undefined, undefined])
+  expect(messageBoundaryIDs(rows, messages)).toEqual(["user-1", "assistant-1", undefined, undefined, undefined])
 })
 
 test("assigns stable IDs to tool rows for direct navigation", () => {
@@ -213,6 +213,7 @@ test("assigns stable IDs to tool rows for direct navigation", () => {
     "assistant-1",
     "session-part:assistant-1:shell-1",
     "assistant-2",
+    undefined,
   ])
 })
 
@@ -246,6 +247,7 @@ test("groups exploration parts across assistant messages until a delimiter", () 
       ],
     },
     { type: "part", ref: { messageID: "assistant-2", partID: "text:0" } },
+    { type: "assistant-footer", messageID: "assistant-2" },
   ])
 })
 
@@ -276,6 +278,7 @@ test("keeps non-exploration tools as individual part rows", () => {
       size: 1,
       children: [partChild("assistant-1", "grep-1")],
     },
+    { type: "assistant-footer", messageID: "assistant-1" },
   ])
 })
 
@@ -306,6 +309,7 @@ test("assigns stable kind ordinals within an assistant message", () => {
       size: 1,
       children: [partChild("assistant-1", "reasoning:1")],
     },
+    { type: "assistant-footer", messageID: "assistant-1" },
   ])
 })
 
@@ -335,6 +339,7 @@ test("groups adjacent reasoning parts until a visible boundary", () => {
       size: 1,
       children: [partChild("assistant-1", "reasoning:2")],
     },
+    { type: "assistant-footer", messageID: "assistant-1" },
   ])
 })
 
@@ -366,6 +371,7 @@ test("groups across empty assistant reasoning parts", () => {
       size: 2,
       children: [partChild("assistant-1", "read-1"), partChild("assistant-2", "grep-1")],
     },
+    { type: "assistant-footer", messageID: "assistant-2" },
   ])
 })
 
@@ -434,6 +440,7 @@ test("hides synthetic messages without descriptions", () => {
       size: 2,
       children: [partChild("assistant-1", "read-1"), partChild("assistant-2", "grep-1")],
     },
+    { type: "assistant-footer", messageID: "assistant-2" },
   ])
   expect(reduceSessionRows(messages, new Set(["synthetic-1"]))).toEqual(rows)
 })
@@ -469,6 +476,7 @@ test("renders synthetic messages with descriptions", () => {
       size: 1,
       children: [partChild("assistant-2", "grep-1")],
     },
+    { type: "assistant-footer", messageID: "assistant-2" },
   ])
 })
 
@@ -485,6 +493,46 @@ test("renders a footer for a pre-output retry assistant after replay", () => {
   }
 
   expect(reduceSessionRows([message])).toEqual([{ type: "assistant-footer", messageID: "assistant-retry" }])
+})
+
+test("keeps the latest non-terminal footer after idle and ahead of the next or queued input", () => {
+  const ended = {
+    ...assistant("assistant-1", [{ type: "text", text: "Read that" }]),
+    finish: "tool-calls" as const,
+    time: { created: 1, completed: 2 },
+  }
+  const messages: SessionMessageInfo[] = [
+    ended,
+    { type: "idle", id: "idle", outcome: "succeeded", time: { created: 3 } },
+    { type: "user", id: "next", text: "Continue", time: { created: 4 } },
+    { type: "user", id: "queued", text: "Later", time: { created: 5 } },
+  ]
+  const inputs = new Set(["queued"])
+  expect(reduceSessionRows(messages, inputs)).toEqual([
+    { type: "part", ref: { messageID: ended.id, partID: "text:0" } },
+    { type: "assistant-footer", messageID: ended.id },
+    { type: "message", messageID: "next" },
+    { type: "message", messageID: "queued" },
+  ])
+  expect(reduceSessionRows([...messages, assistant("assistant-2", [])], inputs)).toEqual([
+    { type: "part", ref: { messageID: ended.id, partID: "text:0" } },
+    { type: "message", messageID: "next" },
+    { type: "assistant-footer", messageID: "assistant-2" },
+    { type: "message", messageID: "queued" },
+  ])
+})
+
+test("a latest footer does not hide older terminal, errored, or retrying footers", () => {
+  const first = { ...assistant("terminal", []), finish: "stop" as const }
+  const failed = { ...assistant("failed", []), error: { type: "unknown", message: "Step failed" } }
+  const retry = {
+    ...assistant("retry", []),
+    retry: { attempt: 2, at: 2_000, error: { type: "provider.transport", message: "Disconnected" } },
+  }
+  const latest = assistant("latest", [])
+  expect(reduceSessionRows([first, failed, retry, latest])).toEqual(
+    ["terminal", "failed", "retry", "latest"].map((messageID) => ({ type: "assistant-footer", messageID })),
+  )
 })
 
 test("places a running compaction barrier before every queued user message", () => {
