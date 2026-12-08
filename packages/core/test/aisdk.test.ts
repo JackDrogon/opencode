@@ -15,6 +15,7 @@ import {
   Message,
   ProviderID,
   type LLMRequest,
+  type StreamOptions,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -821,6 +822,43 @@ it.effect("fails with a retryable transport error when response headers time out
 
     expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers" })
     expect(error.isRetryable).toBeTrue()
+  }),
+)
+
+it.effect("applies per-request header timeouts without changing the cached AI SDK model's default", () =>
+  Effect.gen(function* () {
+    const exchange = () => ({ sending: Promise.withResolvers<void>(), reply: Promise.withResolvers<Response>() })
+    let pending = exchange()
+    const request = yield* compatibleRequest(
+      Object.assign(
+        () => {
+          pending.sending.resolve()
+          return pending.reply.promise
+        },
+        { preconnect: fetch.preconnect },
+      ),
+      { headerTimeout: 100 },
+    )
+    const generate = (next: LLMRequest, options?: StreamOptions) =>
+      Effect.gen(function* () {
+        const result = yield* ai.generate(next, options).pipe(Effect.provide(client), Effect.forkChild)
+        yield* Effect.promise(() => pending.sending.promise)
+        yield* TestClock.adjust("50 millis")
+        pending.reply.resolve(new Response(chatChunk("upstream"), { headers: { "content-type": "text/event-stream" } }))
+        pending = exchange()
+        return yield* Fiber.join(result)
+      })
+    const overridden = { ...request, http: { ...request.http, timeout: { headers: 25 } } }
+    const middleware: StreamOptions = { http: (request, send) => send(request) }
+    for (const options of [undefined, middleware]) {
+      const error = yield* generate(overridden, options).pipe(Effect.flip)
+      expect(error.reason).toMatchObject({ _tag: "Timeout", operation: "request", scope: "headers", timeoutMs: 25 })
+      expect(error.isRetryable).toBeTrue()
+
+      const response = yield* generate(request, options)
+      expect(Message.text(response.message)).toBe("upstream")
+    }
+    expect(request.model.options?.http?.timeout).toMatchObject({ headers: 100 })
   }),
 )
 

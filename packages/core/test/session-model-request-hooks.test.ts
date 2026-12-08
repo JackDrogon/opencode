@@ -1,5 +1,14 @@
 import { describe, expect } from "bun:test"
-import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import {
+  AI,
+  ai,
+  AssistantMessage,
+  Message,
+  ReasoningPart,
+  SystemPart,
+  TextPart,
+  ToolDefinition,
+} from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -14,14 +23,15 @@ import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { Context, DateTime, Effect } from "effect"
+import { Context, DateTime, Effect, Fiber, Layer } from "effect"
 import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
 import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
-import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 import { languageModel } from "../../ai/test/lib/model"
@@ -57,6 +67,114 @@ const transport = SessionModelTransport.Service.of({
 })
 
 describe("SessionModelRequest HTTP hooks", () => {
+  it.effect("gives every model.request hook a fresh, mutable timeout and ignores invalid limits", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen = new Set<object>()
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          const timeout = event.timeout
+          if (!timeout) throw new Error("Expected a mutable timeout on every model.request event")
+          expect(timeout).toEqual({})
+          expect(seen.has(timeout)).toBeFalse()
+          seen.add(timeout)
+          Object.assign(timeout, { headers: 25, chunk: 50, total: 100 })
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const input = { session, agent: Agent.ID.make("build"), model, system: [], messages: [] }
+      for (const kind of KINDS) {
+        const prepared = yield* requests[kind](input)
+        expect(prepared.request.http?.timeout).toEqual({ headers: 25, chunk: 50, total: 100 })
+      }
+
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          event.timeout = { headers: false, chunk: false, total: false }
+        }),
+      )
+      const prepared = yield* requests.primary(input)
+      expect(prepared.request.http?.timeout).toEqual({ headers: false, chunk: false, total: false })
+
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          event.timeout = { headers: false, chunk: NaN, total: 0 }
+        }),
+      )
+      const invalid = yield* requests.primary(input)
+      expect(invalid.request.http?.timeout).toEqual({ headers: false })
+
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          delete event.timeout
+        }),
+      )
+      const missing = yield* requests.primary(input)
+      expect(missing.request.http?.timeout).toBeUndefined()
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("enforces the hooked native header timeout without changing the next request's defaults", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "model.request", (event) =>
+        Effect.sync(() => {
+          expect(event.timeout).toEqual({ headers: 200, total: false })
+          if (event.kind === "primary" && event.timeout) event.timeout.headers = 25
+          if (event.kind === "generate" && event.timeout) event.timeout.headers = -1
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const input: SessionModelRequest.Input = {
+        session,
+        agent: Agent.ID.make("build"),
+        model: {
+          ...model,
+          model: { ...model.model, options: { ...model.model.options, http: { timeout: { headers: 200, total: false } } } },
+        },
+        system: [],
+        messages: [Message.user("Hello")],
+      }
+      const http = HttpClient.make((request) =>
+        Effect.sleep("100 millis").pipe(
+          Effect.map(() =>
+            HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                'data: {"id":"response","model":"gpt-5.5","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+                { headers: { "content-type": "text/event-stream" } },
+              ),
+            ),
+          ),
+        ),
+      )
+      const client = AI.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, http)), Layer.fresh)
+
+      const first = yield* requests.primary(input)
+      const failed = yield* ai
+        .generate(first.request, first.options)
+        .pipe(Effect.provide(client), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("100 millis")
+      const error = yield* Fiber.join(failed)
+      expect(error.reason).toMatchObject({
+        _tag: "Timeout",
+        operation: "request",
+        scope: "headers",
+        timeoutMs: 25,
+      })
+      expect(error.isRetryable).toBeTrue()
+
+      for (const kind of ["title", "generate"] as const) {
+        const next = yield* requests[kind](input)
+        const succeeded = yield* ai
+          .generate(next.request, next.options)
+          .pipe(Effect.provide(client), Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("100 millis")
+        expect(Message.text((yield* Fiber.join(succeeded)).message)).toBe("Hi")
+      }
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("passes declared freeform formats through for the AI package to match against the model", () =>
     Effect.gen(function* () {
       const inputSchema = { type: "object", properties: { value: { type: "string" } }, required: ["value"] }

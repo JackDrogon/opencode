@@ -38,6 +38,7 @@ import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { Provider } from "../provider.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
@@ -558,14 +559,27 @@ export const layer = Layer.effect(
         ...scope,
         baseURL,
         headers: { ...base.http?.headers },
+        timeout: { ...Provider.timeoutConfig(base.model.options?.http?.timeout) },
       })
+      const total = Provider.timeout(modelHook.timeout?.total)
+      const headers = Provider.timeout(modelHook.timeout?.headers)
+      const chunk = Provider.timeout(modelHook.timeout?.chunk)
+      const timeout = {
+        ...(total !== undefined ? { total } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(chunk !== undefined ? { chunk } : {}),
+      }
       const request = {
         ...base,
         model:
           modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
             ? { ...base.model, api: base.model.api.with({ baseURL: modelHook.baseURL }) }
             : base.model,
-        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
+        http: {
+          ...base.http,
+          headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+          ...(Object.keys(timeout).length > 0 ? { timeout } : {}),
+        },
       }
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
