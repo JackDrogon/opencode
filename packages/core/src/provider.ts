@@ -5,7 +5,13 @@ import { Provider } from "@opencode/schema/provider"
 import { Model } from "@opencode/schema/model"
 import type { Document, Entry } from "@opencode/schema/config"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { HttpTimeout, type Api, type Model as AIModel } from "@opencode/ai/effect"
+import {
+  HttpTimeout,
+  type Api,
+  type Model as AIModel,
+  type RequestTimeout,
+  type TimeoutOptions,
+} from "@opencode/ai/effect"
 import { Npm } from "@opencode/util/npm"
 import type { DeepMutable } from "./schema.js"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
@@ -106,6 +112,12 @@ const DEFAULT_CHUNK_TIMEOUT_MS = 900_000
 /** One timeout setting without a default; invalid values are dropped. */
 export function timeout(value: unknown) {
   return Option.getOrUndefined(decodeTimeout(value))
+}
+
+/** A model's millisecond defaults as per-phase limits; a bare value limits the whole request. */
+export function timeoutConfig(value: RequestTimeout<number> | undefined): TimeoutOptions<number> {
+  if (value === undefined) return {}
+  return typeof value === "object" ? value : { total: value }
 }
 
 /**

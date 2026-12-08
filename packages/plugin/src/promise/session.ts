@@ -82,6 +82,16 @@ export interface SessionModelResolve {
   model: Model.Ref
 }
 
+/** Per-request HTTP time limits in milliseconds; `false` disables that phase's limit. */
+export interface SessionModelRequestTimeout {
+  /** From send until the response completes. */
+  total?: number | false
+  /** Until response headers arrive. */
+  headers?: number | false
+  /** Between streamed response chunks. */
+  chunk?: number | false
+}
+
 export interface SessionModelRequest {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
@@ -89,6 +99,8 @@ export interface SessionModelRequest {
   readonly kind: SessionRequestKind
   baseURL?: string
   headers: Record<string, string>
+  /** Starts with the model's HTTP limits. Unset or invalid entries do not override the model's limits. */
+  timeout?: SessionModelRequestTimeout
 }
 
 export interface SessionHttpRequest {
