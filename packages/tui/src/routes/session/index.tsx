@@ -149,6 +149,7 @@ import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } fr
 import { FindBar, FindText, useFindHighlight } from "./find-view"
 import { ActivityTimestamp, finalAnswerEnd, toolEndTime } from "./activity-timestamp"
 import { copyClick, useCopyReply, useReplyBlocks } from "./copy-actions"
+import { isLastSubagentCall, parseSubagentCall, SubagentHint, useSubagentSummary } from "./subagent"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
@@ -2239,6 +2240,7 @@ function SessionPartView(props: {
             <ToolPart
               part={item() as SessionMessageAssistantTool}
               messageID={props.partRef.messageID}
+              message={message() as SessionMessageAssistant}
               images={props.images}
             />
           </Match>
@@ -2844,7 +2846,12 @@ function AssistantRetry(props: { retry: SessionMessageAssistant["retry"] }) {
 
 // Pending messages moved to individual tool pending functions
 
-function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string; images?: boolean }) {
+function ToolPart(props: {
+  part: SessionMessageAssistantTool
+  messageID: string
+  message: SessionMessageAssistant
+  images?: boolean
+}) {
   const ctx = use()
   const display = createMemo(() => toolDisplay(props.part.name))
 
@@ -2896,7 +2903,7 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
         <Edit {...toolprops} />
       </Match>
       <Match when={display() === "subagent"}>
-        <Subagent {...toolprops} />
+        <Subagent part={props.part} message={props.message} />
       </Match>
       <Match when={display() === "execute"}>
         <Execute {...toolprops} />
@@ -3587,39 +3594,73 @@ function WebSearch(props: ToolProps) {
   )
 }
 
-function Subagent(props: ToolProps) {
+function Subagent(props: { part: SessionMessageAssistantTool; message: SessionMessageAssistant }) {
+  const ctx = use()
   const { navigate } = useRoute()
   const data = useData()
-  const sessionID = createMemo(
-    () =>
-      stringValue(props.metadata.sessionID) ??
-      stringValue(props.metadata.sessionId) ??
-      // A failed continuation may name an unrelated session, such as the parent itself.
-      (props.part.state.status === "error" ? undefined : stringValue(props.input.sessionID)),
-  )
-  const description = createMemo(() => stringValue(props.input.description))
-  const continuation = createMemo(() => Boolean(stringValue(props.input.sessionID)))
-  const model = createMemo(() => subagentModelLabel(stringValue(props.input.model), data.location.model.list()))
-  const isRunning = createMemo(() => {
-    const id = sessionID()
-    return props.part.state.status === "running" || Boolean(id && data.session.status(id) === "running")
+  const theme = useTheme()
+  const call = createMemo(() => parseSubagentCall(props.part))
+  const model = createMemo(() => subagentModelLabel(call().model, data.location.model.list()))
+  const child = createMemo(() => {
+    const target = call().target
+    if (!target) return
+    const info = data.session.get(target.id)
+    if (info && (target.confirmed || info.parentID === ctx.sessionID)) return info
+  })
+  const childID = createMemo(() => child()?.id)
+  const childRunning = createMemo(() => {
+    const id = childID()
+    return id !== undefined && data.session.status(id) === "running"
+  })
+  const spinning = () => props.part.state.status === "running" || childRunning()
+  const summary = useSubagentSummary(childID)
+  const retry = () => (childRunning() ? summary()?.retry : undefined)
+  const progress = createMemo(() => {
+    const retrying = retry()
+    if (retrying) return `Retrying (attempt ${retrying.attempt}) · ${Locale.truncate(retrying.message, 80)}`
+    const tool = childRunning() ? summary()?.tool : undefined
+    if (tool) return `${Locale.titlecase(canonicalToolName(tool.name))}${tool.title ? ` ${tool.title}` : ""}`
+
+    const { toolCalls = 0, more, completed } = summary()?.record ?? {}
+    const count =
+      toolCalls > 0 ? `${toolCalls}${more ? "+" : ""} toolcall${toolCalls === 1 && !more ? "" : "s"}` : undefined
+    const created = child()?.time.created
+    const duration =
+      !childRunning() && created !== undefined && completed !== undefined
+        ? Locale.duration(completed - created)
+        : undefined
+    return [count, duration].filter(Boolean).join(" · ")
   })
 
   return (
-    <InlineTool
-      icon={isRunning() ? "│" : continuation() ? "↳" : props.part.state.status === "completed" ? "✓" : "│"}
-      spinner={isRunning()}
-      running={isRunning()}
-      complete={description()}
-      pending="Delegating…"
-      part={props.part}
-      onClick={() => {
-        const id = sessionID()
-        if (id) navigate({ type: "session", sessionID: id })
-      }}
-    >
-      {`${continuation() ? "Continue subagent" : `${Locale.titlecase(stringValue(props.input.agent) ?? stringValue(props.input.subagent_type) ?? "General")} Subagent`} — ${description() ?? "Subagent"}${model() ? ` · ${model()}` : ""}`}
-    </InlineTool>
+    <>
+      <InlineTool
+        icon={spinning() ? "│" : call().continuation ? "↳" : props.part.state.status === "completed" ? "✓" : "│"}
+        color={retry() ? theme.text.feedback.error.base : undefined}
+        spinner={spinning()}
+        running={spinning()}
+        complete={call().description}
+        pending="Delegating…"
+        part={props.part}
+        onClick={() => {
+          // Opening needs only the call's target; its info and parent check gate the progress line, not navigation.
+          const id = call().target?.id
+          if (id) navigate({ type: "session", sessionID: id })
+        }}
+      >
+        {`${call().continuation ? "Continue " : ""}${call().agent} Task — ${call().description ?? "Subagent"}${model() ? ` · ${model()}` : ""}`}
+      </InlineTool>
+      <Show when={progress()}>
+        {(detail) => (
+          <box paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
+            <text fg={retry() ? theme.text.feedback.error.base : theme.text.muted}>↳ {detail()}</text>
+          </box>
+        )}
+      </Show>
+      <Show when={isLastSubagentCall(props.message, props.part.id)}>
+        <SubagentHint />
+      </Show>
+    </>
   )
 }
 

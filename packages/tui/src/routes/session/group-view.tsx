@@ -15,6 +15,7 @@ import { use } from "./render-context"
 import { resolvePart } from "./rows"
 import { useRichMedia } from "../../config/flag"
 import { ActivityTimestamp, reasoningEndTime, toolEndTime } from "./activity-timestamp"
+import { isLastSubagentCall, SubagentHint } from "./subagent"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 
@@ -226,7 +227,21 @@ function ActivityGroup(props: GroupProps) {
         >
           {summary().label}
         </InlineToolRow>
-        <Show when={disclosure.expanded()}>
+        <Show
+          when={disclosure.expanded()}
+          fallback={
+            // The summary is one row even when the group spans several messages, so it carries one hint.
+            <Show
+              when={entries().some((entry) => {
+                // Permission-blocked rows stay visible outside the group and render their own hint.
+                if (entry.type !== "part" || isPending(entry, props.pending)) return false
+                return isLastSubagentCall(props.message(entry.ref.messageID), entry.ref.partID)
+              })}
+            >
+              <SubagentHint />
+            </Show>
+          }
+        >
           <box flexDirection="column" gap={1} marginTop={1}>
             <Children {...props} nodes={props.node.children} mode="normal" />
           </box>
