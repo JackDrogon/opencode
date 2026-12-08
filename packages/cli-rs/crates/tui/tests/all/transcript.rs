@@ -354,7 +354,7 @@ fn timestamps_skip_nonfinal_replies_and_use_the_reply_end_for_an_unclosed_though
 }
 
 #[test]
-fn a_streamed_reply_updates_in_place_and_gains_its_footer() {
+fn a_streamed_reply_updates_in_place_and_settles_its_live_footer() {
     let messages = vec![
         user("msg_1", 1000, "Summarize the plan"),
         assistant(
@@ -365,8 +365,8 @@ fn a_streamed_reply_updates_in_place_and_gains_its_footer() {
         ),
     ];
     let h = open(80, 20, "ses_s", messages, Info { session: Some(medium()), ..Info::default() });
-    let screen = h.wait_for("Thinking");
-    assert!(screen.contains("Thinking"), "{screen}");
+    let screen = h.wait_for_all(&["Thinking", "Build · provider/model"]);
+    assert!(screen.find("Thinking").unwrap() < screen.find("Build · provider/model").unwrap(), "{screen}");
 
     h.apply(event(
         "session.text.started",
@@ -381,7 +381,7 @@ fn a_streamed_reply_updates_in_place_and_gains_its_footer() {
         ));
     }
     let screen = h.wait_for("The plan has two steps.");
-    assert!(!screen.contains("Build ·"), "no footer while streaming:\n{screen}");
+    assert!(screen.lines().any(|line| line.trim() == "Build · provider/model"), "{screen}");
 
     // The final text does not extend what streamed, so it replaces it.
     h.apply(event(
@@ -400,8 +400,7 @@ fn a_streamed_reply_updates_in_place_and_gains_its_footer() {
             "tokens": { "input": 10, "output": 20, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
         }),
     ));
-    let screen = h.wait_for("Build ·");
-    assert!(screen.contains("Build · provider/model · 9.0s"), "{screen}");
+    let screen = h.wait_for("Build · provider/model · 9.0s");
     // The group's duration counts finished parts only, so this part adds none.
     assert!(screen.lines().any(|line| line.trim() == "+ Thought"), "{screen}");
     assert!(screen.contains("The plan has three steps."), "{screen}");
@@ -417,7 +416,69 @@ fn a_streamed_reply_shows_its_last_line_while_the_step_is_open() {
     assert!(!before.contains("STREAMED_END"), "held while streaming:\n{before}");
     h.apply(event("session.step.streamed", 1, json!({ "sessionID": "ses_s", "assistantMessageID": "msg_2" })));
     let after = h.wait_for("STREAMED_END");
-    assert!(!after.contains("Build ·"), "step stays open:\n{after}");
+    assert!(after.lines().any(|line| line.trim() == "Build · provider/model"), "step stays open:\n{after}");
+    assert!(!after.contains("[Copy]"), "step stays open:\n{after}");
+}
+
+#[test]
+fn the_live_footer_follows_tool_steps_without_splitting_activity_or_duplicating_on_retry() {
+    let thought =
+        json!([{ "type": "reasoning", "text": "Plan the read", "time": { "created": 2200, "completed": 2500 } }]);
+    let mut tool_step = assistant("msg_2", 2000, thought, Some(4000));
+    tool_step["finish"] = json!("tool-calls");
+    let messages = vec![
+        user("msg_1", 1000, "Read the configuration"),
+        tool_step,
+        json!({
+            "id": "msg_3", "type": "synthetic", "text": "Instructions", "time": { "created": 3500 },
+            "description": "Loaded nested/AGENTS.md", "metadata": { "instruction": { "paths": ["nested/AGENTS.md"] } },
+        }),
+    ];
+    let h = open(100, 24, "ses_s", messages, Info { animations: Some(false), ..Info::default() });
+    let footer = "Build · provider/model";
+    let waiting = h.wait_for_all(&[footer, "1 thought, 1 instruction"]);
+    assert!(
+        waiting.lines().any(|line| line.trim() == footer)
+            && waiting.find("1 thought, 1 instruction").unwrap() < waiting.find(footer).unwrap(),
+        "{waiting}"
+    );
+
+    let mut next = json!({
+        "sessionID": "ses_s", "assistantMessageID": "msg_4", "agent": "plan",
+        "model": { "providerID": "provider", "id": "model" }, "started": 10001,
+    });
+    h.apply(event("session.step.started", 1, next.clone()));
+    let footer = "Plan · provider/model";
+    let started = h.wait_for(footer);
+    assert_eq!(started.matches("· provider/model").count(), 1, "{started}");
+    assert!(!started.contains("Build · provider/model"), "{started}");
+    assert!(started.lines().any(|line| line.trim() == footer), "{started}");
+
+    let reasoning = json!({ "sessionID": "ses_s", "assistantMessageID": "msg_4", "ordinal": 0 });
+    h.apply(event("session.reasoning.started", 2, reasoning.clone()));
+    let mut ended = reasoning;
+    ended["text"] = json!("Check the parsed config");
+    h.apply(event("session.reasoning.ended", 3, ended));
+    let continued = h.wait_for_all(&["2 thoughts, 1 instruction", footer]);
+    assert!(continued.find("2 thoughts, 1 instruction").unwrap() < continued.find(footer).unwrap(), "{continued}");
+
+    h.apply(event(
+        "session.retry.scheduled",
+        4,
+        json!({
+            "sessionID": "ses_s", "assistantMessageID": "msg_4", "attempt": 2, "at": 10004,
+            "error": { "type": "provider", "message": "overloaded" },
+        }),
+    ));
+    let retrying = h.wait_for_all(&["attempt 2 · overloaded", footer]);
+    assert_eq!(retrying.matches(footer).count(), 1, "{retrying}");
+
+    next["started"] = json!(10005);
+    h.apply(event("session.step.started", 5, next));
+    assert!(h.app.wait_until(WAIT, || !h.app.text().contains("overloaded")));
+    let resumed = h.app.text();
+    assert_eq!(resumed.matches(footer).count(), 1, "{resumed}");
+    assert!(resumed.contains("2 thoughts, 1 instruction"), "{resumed}");
 }
 
 /// 50 turns of 6 rows each; the first page (20 messages) is 60 rows, 40 of them mounted.

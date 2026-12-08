@@ -760,7 +760,7 @@ pub(super) fn turn_tail_ver_hash(s: &dyn SigHashOps, c: &TailHashCall<'_>) -> u6
         .flatten();
     let favicons = (sources.is_some() && ctx.sources_icons).then(|| s.markdown_media_version());
     let meta = reply
-        .filter(|_| shown || interrupted || footer_vis)
+        .filter(|_| lane.state.status().is_none() && (shown || interrupted || footer_vis))
         .map(|i| s.reply_meta_stamp(t, i));
     let copied = s.is_copied_prefixed("copy-", copy_id);
     let footer_ver = s.message_footer_version();

@@ -19,7 +19,7 @@
  ],
  "steps": [
   {"checkpoint":"open","until":"glob","fixture":"E.7b/inline/open"},
-  {"click":[6,31]},
+  {"click":[6,29]},
   {"checkpoint":"dialog","until":"Completed","fixture":"E.7b/inline/dialog"}
  ],
  "requests": {

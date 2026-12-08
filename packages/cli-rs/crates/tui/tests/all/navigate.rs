@@ -685,7 +685,7 @@ fn turn_shift(before: &str, after: &str) -> Option<isize> {
                 };
                 (num, offset)
             };
-            let turn: isize = rest.parse().ok()?;
+            let turn: isize = if rest == "live" { LONG as isize + 1 } else { rest.parse().ok()? };
             Some((turn - 1) * 14 + offset - row as isize)
         })
     };

@@ -589,6 +589,23 @@ fn a_staged_revert_at_a_queued_prompt_keeps_the_reply_delivered_before_it() {
     assert!(!screen.contains("Queued prompt"), "{screen}");
     assert!(!screen.contains("Queued answer"), "{screen}");
 }
+
+#[test]
+fn a_staged_revert_does_not_move_the_live_footer_to_an_earlier_step() {
+    let mut tool_step = assistant("msg_2", 2000, json!([{ "type": "text", "text": "Read the config" }]));
+    tool_step["finish"] = json!("tool-calls");
+    let messages = vec![
+        user("msg_1", 1000, "Inspect the project"),
+        tool_step,
+        user("msg_3", 3000, "Also check the tests"),
+        assistant("msg_4", 4000, json!([{ "type": "text", "text": "All done" }])),
+    ];
+    let h = open(30, session(json!({ "revert": { "messageID": "msg_3" } })), messages, Vec::new(), Info::default());
+    let screen = h.wait_for_all(&["Read the config", "1 message reverted"]);
+    assert!(!screen.contains("Build ·"), "{screen}");
+    assert!(!screen.contains("All done"), "{screen}");
+}
+
 #[test]
 fn a_theme_switch_restyles_these_rows_in_place() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

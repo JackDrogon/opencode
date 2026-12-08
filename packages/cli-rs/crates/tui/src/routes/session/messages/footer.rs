@@ -8,7 +8,7 @@ use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent, title
 
 use super::super::copy;
 use super::errors::StepError;
-use super::list::{Context, Switch};
+use super::list::{Context, Switch, ends_turn};
 use super::timestamp::{ActivityTimestamp, final_answer_end};
 
 use crate::prelude::*;
@@ -76,22 +76,25 @@ impl Footer {
             self.line_box.margin_edge(Edge::Top, 0).visible(interrupted);
             return;
         }
-        let index = cx.lookup.key(message.id.as_str()).and_then(|key| cx.lookup.position(key));
-        let front = cx.state.transcript(cx.session).and_then(Transcript::front_start);
-        let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy, front);
+        let settled = ends_turn(message);
         let width = cx.width;
         let agent = if message.error.is_some() { theme.text.muted } else { cx.agent_color(message.agent.as_str()) };
         let mut spans = vec![Span::styled(titlecase(message.agent.as_str()), Style::new().fg(agent))];
         if width >= 28 {
             spans.push(Span::styled(format!(" · {}", cx.model_name(&message.model)), muted));
         }
-        if duration > 0.0 && !(28..36).contains(&width) {
-            spans.push(Span::styled(format!(" · {}", self::duration(duration)), muted));
-        }
-        if cx.tps
-            && let Some(value) = tokens_per_second(cx.lookup.visible, index, cx.legacy)
-        {
-            spans.push(Span::styled(format!(" · {value:.1} tok/s"), muted));
+        if settled {
+            let index = cx.lookup.key(message.id.as_str()).and_then(|key| cx.lookup.position(key));
+            let front = cx.state.transcript(cx.session).and_then(Transcript::front_start);
+            let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy, front);
+            if duration > 0.0 && !(28..36).contains(&width) {
+                spans.push(Span::styled(format!(" · {}", self::duration(duration)), muted));
+            }
+            if cx.tps
+                && let Some(value) = tokens_per_second(cx.lookup.visible, index, cx.legacy)
+            {
+                spans.push(Span::styled(format!(" · {value:.1} tok/s"), muted));
+            }
         }
         if interrupted {
             spans.push(Span::styled(" · interrupted", muted));
@@ -101,19 +104,19 @@ impl Footer {
             self.line.set_text(spans);
         }
         self.message_id.borrow_mut().clone_from(&message.id.0);
-        self.copy.visible(cx.mouse && message.time.completed.is_some());
+        self.copy.visible(cx.mouse && settled && message.time.completed.is_some());
         let spaced = message.retry.is_some() || (message.error.is_some() && !interrupted);
         self.line_box.margin_edge(Edge::Top, if spaced { 1 } else { 0 });
-        // The turn is not over while background subagents it launched still work and will report
-        // back, so the last reply's footer waits for them.
+        // The closing footer still waits for background subagents that will report back; the live label needn't wait.
         // The last reply is the last visible message but the idle markers after it.
-        let last = cx
-            .lookup
-            .visible
-            .iter()
-            .rev()
-            .find(|visible| !matches!(visible, SessionMessageInfo::Idle(_)))
-            .is_some_and(|visible| visible.id() == message.id.as_str());
+        let last = (settled || message.retry.is_some())
+            && cx
+                .lookup
+                .visible
+                .iter()
+                .rev()
+                .find(|visible| !matches!(visible, SessionMessageInfo::Idle(_)))
+                .is_some_and(|visible| visible.id() == message.id.as_str());
         let waiting = last && {
             let family = crate::subagents::Family::read(cx.state, cx.session);
             family.agents_below(cx.state, cx.session.as_str()) > 0

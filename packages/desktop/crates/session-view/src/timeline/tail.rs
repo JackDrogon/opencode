@@ -1,8 +1,8 @@
 //! A turn's tail, one row per turn for the session's life (keyed `tail-{turn}`). On the run's
 //! turn (`RowContent::TurnTail`) it is the status line while the turn runs (Working, Thinking
 //! where thoughts group, what the run waits on with Move to background beside it, a retry's
-//! countdown), and it seals in place as the reply's footer, Copy and its meta, or Interrupted,
-//! at the same height. On a finished turn (`RowContent::TurnFooter`) it is that turn's settled
+//! countdown) with the latest step's identity. It seals in place as Copy and reply metadata or
+//! Interrupted. On a finished turn (`RowContent::TurnFooter`) it is that turn's settled
 //! footer under its words. A later prompt opens its own tail below it, so a tail never moves
 //! across a prompt, a notice or a steer. All of it goes by the session's one
 //! [`crate::run_state::SessionRunState`].
@@ -17,7 +17,9 @@ use opencode_kit::model::{CompactionStatus, Message, Transcript};
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, col, el, row, text};
 
-use super::parts::{footer_top, last_reply_text, settled_hover, sources_of};
+use super::parts::{
+    ReplyIdentity, footer_top, last_reply_text, reply_identity, settled_hover, sources_of,
+};
 use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::run_state::{LiveActivity, TurnTailState};
@@ -130,8 +132,9 @@ pub(super) fn turn_footer_info<'a>(t: &'a Transcript, idx: usize, completed: boo
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TailFold { Actions, Landing }
 
-fn wrap_tail(lane: El, turn_media: Option<El>, extra: Vec<El>) -> El {
+fn wrap_tail(lane: El, live_meta: Option<El>, turn_media: Option<El>, extra: Vec<El>) -> El {
     col().w_full().children(turn_media).child(lane.key("lane"))
+        .children(live_meta)
         .children((!extra.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(extra)))
 }
 
@@ -205,6 +208,7 @@ pub(super) struct Lane {
     pub words: &'static str,
     pub heading: Option<String>,
     pub retry: Option<(String, String)>,
+    pub live_identity: Option<ReplyIdentity>,
 }
 
 /// Whether `turns::fold_turn` projects a trailing live `Block::Thought` under `Placement::Separate`:
@@ -282,7 +286,7 @@ struct FooterArgs<'a> {
 }
 
 mod ops {
-    use opencode_kit::model::{Message, Transcript};
+    use opencode_kit::model::{Message, ModelRef, Transcript};
     use rune::El;
 
     use super::{
@@ -314,6 +318,7 @@ mod ops {
         fn message_footer_version(&self) -> u64;
         fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El>;
         fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El>;
+        fn reply_model_name(&self, model: &ModelRef) -> Option<String>;
         fn transcript_timestamps(&self) -> bool;
     }
 
@@ -356,6 +361,9 @@ mod ops {
         }
         fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El> {
             render_turn_media(self, p, t, reply)
+        }
+        fn reply_model_name(&self, model: &ModelRef) -> Option<String> {
+            <S as TimelineHost>::reply_model_name(self, model)
         }
         fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
     }
@@ -401,7 +409,16 @@ fn lane_state_inner(
         f.note_track_owner(session);
         f.visible_mask(tk)
     });
-    Lane { state, working, thought_row, copy, mask, words, heading, retry }
+    // `anchor` tracks the current step even before it has text; `reply` only tracks landed prose.
+    // A draining or reverting tail must not borrow a running identity from an earlier step.
+    let live_identity = if detail.busy && matches!(state, TurnTailState::Live(_)) {
+        reply_identity(&t.messages[anchor], crate::style::narrow(), &|m| {
+            s.reply_model_name(m)
+        })
+    } else {
+        None
+    };
+    Lane { state, working, thought_row, copy, mask, words, heading, retry, live_identity }
 }
 
 /// A nonblank trailing thought owns a measured Thought row, even when grouped.
@@ -497,8 +514,9 @@ fn turn_tail_inner(
     } else { height };
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let footer = s.settled_footer(p, t, FooterArgs {
-        reply, sources: sources.as_ref(), interrupted, shown: state.copy, tracks, mask: state.mask, y,
+        reply: reply.filter(|_| !live), sources: sources.as_ref(), interrupted, shown: state.copy, tracks, mask: state.mask, y,
     });
+    let live_meta = state.live_identity.map(|identity| settled::meta_row(p, identity.items()));
     let lane = el().w_full().h(lane_h).frame_motion(INSTANT).opacity_motion(INSTANT)
         .hover_group_shared(settled_hover(copy_id)).hover_group_focus()
         .child(status).child(footer);
@@ -506,7 +524,7 @@ fn turn_tail_inner(
         turn_footer_info(t, reply.unwrap_or(anchor), !live).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else { Vec::new() };
     let media = reply.filter(|_| state.copy && !interrupted).and_then(|i| s.render_turn_media(p, t, i));
-    let tail = wrap_tail(lane, media, plugin_footer);
+    let tail = wrap_tail(lane, live_meta, media, plugin_footer);
     let tail = with_answer_time(p, t, reply, s.transcript_timestamps() && state.copy && !live && !interrupted, tail);
     (tail, tail_fold)
 }

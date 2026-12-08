@@ -297,7 +297,13 @@ pub fn rows_after(weights: &[usize], start: usize, budget: usize) -> usize {
 
 pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Vec<Spec> {
     let mut nodes: Vec<(Node, bool)> = Vec::new();
-    for spec in rows {
+    let mut live_footer = None;
+    for (offset, spec) in rows.into_iter().enumerate() {
+        // The live footer is not an activity boundary, even if a later instruction joins the group.
+        if matches!(spec, Spec::Footer { closes_previous: false, .. }) {
+            live_footer = Some((offset, spec));
+            continue;
+        }
         let (path, closes) = path(&spec, index, verbosity);
         append(&mut nodes, spec, path, closes);
     }
@@ -318,6 +324,21 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
                 out.push(Spec::Group(group));
             }
         }
+    }
+    if let Some((mut offset, footer)) = live_footer {
+        // Place the footer after the whole group if it spans the footer's original offset.
+        let mut at = 0;
+        for spec in &out {
+            if offset == 0 {
+                break;
+            }
+            offset = offset.saturating_sub(match spec {
+                Spec::Group(group) => group.size,
+                _ => 1,
+            });
+            at += 1;
+        }
+        out.insert(at, footer);
     }
     out
 }

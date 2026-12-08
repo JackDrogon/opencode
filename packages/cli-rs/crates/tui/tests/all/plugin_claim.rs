@@ -1536,7 +1536,11 @@ fn a_part_that_falls_back_above_the_reader_leaves_the_reader_in_place() {
         world.emit("session.tool.called", json!({ "id": format!("call_{index}"), "input": {}, "executed": true }));
     }
     world.settle();
-    for _ in 0..4 {
+    // Position the reader by transcript content, not the height of the live footer.
+    for _ in 0..12 {
+        if world.frame().text().contains("call_6:0") {
+            break;
+        }
         world.harness.app.mouse(MouseEventKind::ScrollUp, WIDTH / 2, 10);
         world.settle();
     }
@@ -1544,6 +1548,7 @@ fn a_part_that_falls_back_above_the_reader_leaves_the_reader_in_place() {
         screen.lines().map(str::trim).filter(|line| line.starts_with("call_")).map(str::to_owned).collect()
     };
     let before = rows(world.frame().text());
+    assert!(before.iter().any(|row| row == "call_6:0"), "did not reach the middle: {before:?}");
     assert!(!before.iter().any(|row| row.starts_with("call_0:")), "call_0 is on screen: {before:?}");
     ARMED.set(Some(("call_0".to_owned(), Fault::Bad)));
     world.emit("session.tool.progress", json!({ "id": "call_0", "metadata": { "n": 1 } }));

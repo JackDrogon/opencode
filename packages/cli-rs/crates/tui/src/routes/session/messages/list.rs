@@ -1343,7 +1343,17 @@ impl Model {
         // Queued prompts belong to the dock rather than the transcript.
         let queued: HashSet<MessageKey> =
             crate::routes::session::queued::ids(state, visible.session).filter_map(|id| lookup.key(id)).collect();
-        let mut rows = reduce(lookup, self.settings.turn_tokens.is_some());
+        // A staged revert or a history window can hide the latest step; neither gives its footer to an older one.
+        let latest = if state.has_newer_messages(visible.session) {
+            None
+        } else {
+            visible
+                .all
+                .iter()
+                .rfind(|message| matches!(message, SessionMessageInfo::Assistant(_)))
+                .and_then(|message| lookup.key(message.id()))
+        };
+        let mut rows = reduce(lookup, self.settings.turn_tokens.is_some(), latest);
         rows.retain(|spec| !matches!(spec, Spec::Message(key) if queued.contains(key)));
         let blocked: HashSet<&str> = state
             .permissions(visible.session)
@@ -1457,8 +1467,10 @@ impl Inner {
     /// summary reads from the start.
     fn keep_header(&self, tui: &Tui, row: RowKey) {
         let model = self.model.borrow();
-        let last =
-            model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. } | Spec::Reply(_)));
+        let last = model
+            .specs
+            .iter()
+            .rfind(|spec| !matches!(spec, Spec::Footer { .. } | Spec::TurnUsage { .. } | Spec::Reply(_)));
         let ending = last.is_some_and(|spec| spec.key() == row);
         let followed = ending && self.at_bottom();
         if followed && matches!(row, RowKey::Group(_)) {
@@ -2232,7 +2244,7 @@ impl Inner {
             }
             let visible = Visible::of(state, session);
             let cx = self.context(tui, state, &visible, (&paint, &keys), legacy, find.as_ref());
-            let waiting = specs.iter().filter(|spec| matches!(spec, Spec::Reply(_) | Spec::Footer(_)));
+            let waiting = specs.iter().filter(|spec| matches!(spec, Spec::Reply(_) | Spec::Footer { .. }));
             self.update(&cx, waiting, Row::update);
             true
         })
@@ -2955,7 +2967,7 @@ fn shape(message: &SessionMessageInfo) -> u64 {
                     SessionMessageAssistantContentItem::Unknown(_) => {}
                 }
             }
-            (terminal(assistant), assistant.retry.is_some(), assistant.error.as_ref().map(error)).hash(&mut hasher);
+            (ends_turn(assistant), assistant.retry.is_some(), assistant.error.as_ref().map(error)).hash(&mut hasher);
         }
         SessionMessageInfo::Idle(idle) => idle.error.as_ref().map(error).hash(&mut hasher),
         SessionMessageInfo::Synthetic(synthetic) => {
@@ -2975,7 +2987,7 @@ fn shape(message: &SessionMessageInfo) -> u64 {
     hasher.finish()
 }
 
-fn terminal(assistant: &SessionMessageAssistant) -> bool {
+pub(super) fn ends_turn(assistant: &SessionMessageAssistant) -> bool {
     assistant.finish.as_ref().is_some_and(|finish| {
         !matches!(finish, SessionMessageAssistantFinish::ToolCalls | SessionMessageAssistantFinish::Unknown2)
     }) || assistant.error.is_some()
@@ -3106,7 +3118,10 @@ pub enum Spec {
         message: MessageKey,
         part: Part,
     },
-    Footer(MessageKey),
+    Footer {
+        message: MessageKey,
+        closes_previous: bool,
+    },
     TurnUsage {
         messages: Vec<MessageKey>,
         previous: Option<footer::CacheUsage>,
@@ -3162,7 +3177,7 @@ impl Spec {
         match self {
             Self::Message(key) => RowKey::Message(*key),
             Self::Part { message, part } => RowKey::Part(*message, *part),
-            Self::Footer(key) => RowKey::Footer(*key),
+            Self::Footer { message, .. } => RowKey::Footer(*message),
             Self::TurnUsage { messages, .. } => RowKey::TurnUsage(messages.first().copied().unwrap_or(NO_MESSAGE)),
             Self::Group(group) => RowKey::Group(group.id(0).unwrap_or(grouping::GroupId {
                 message: NO_MESSAGE,
@@ -3183,7 +3198,7 @@ impl Spec {
     /// group every row in it.
     fn messages(&self, each: &mut dyn FnMut(MessageKey)) {
         match self {
-            Self::Message(key) | Self::Footer(key) | Self::Part { message: key, .. } => each(*key),
+            Self::Message(key) | Self::Footer { message: key, .. } | Self::Part { message: key, .. } => each(*key),
             Self::TurnUsage { messages, .. } => messages.last().copied().into_iter().for_each(each),
             Self::Group(group) => group.each_entry(&mut |spec| spec.messages(each)),
             Self::Reply(reply) => reply.messages.iter().copied().chain([reply.start]).for_each(each),
@@ -3197,7 +3212,7 @@ impl Spec {
 pub const NO_MESSAGE: MessageKey = MessageKey(u32::MAX);
 
 /// `reduceSessionRows` without grouping and pending inputs.
-pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
+pub fn reduce(messages: Messages<'_>, turn_tokens: bool, latest: Option<MessageKey>) -> Vec<Spec> {
     let legacy = legacy(messages);
     let mut rows = Vec::new();
     let mut steps: Vec<(&SessionMessageAssistant, MessageKey)> = Vec::new();
@@ -3283,11 +3298,12 @@ pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
             };
             rows.push(Spec::Part { message: key, part });
         }
-        let terminal = terminal(assistant);
-        if terminal || assistant.retry.is_some() {
-            rows.push(Spec::Footer(key));
+        let settled = ends_turn(assistant);
+        let closes_previous = settled || assistant.retry.is_some();
+        if closes_previous || latest == Some(key) {
+            rows.push(Spec::Footer { message: key, closes_previous });
         }
-        if terminal && legacy {
+        if settled && legacy {
             flush(&mut rows, &mut steps, &mut previous_turn);
         }
     }
@@ -3428,7 +3444,7 @@ impl Row {
                     view.update(cx, assistant, tool);
                 }
             }
-            (Body::Footer(view), Spec::Footer(id)) => {
+            (Body::Footer(view), Spec::Footer { message: id, .. }) => {
                 if let Some(assistant) = cx.assistant(*id) {
                     view.update(cx, assistant);
                 }
@@ -3480,7 +3496,7 @@ impl Body {
                 Part::Reasoning(_) => Body::Reasoning(reasoning::Reasoning::new(cx)),
                 Part::Tool(_) => Body::Tool(tools::dispatch::Tool::new(cx)),
             },
-            Spec::Footer(_) => Body::Footer(footer::Footer::new(cx)),
+            Spec::Footer { .. } => Body::Footer(footer::Footer::new(cx)),
             Spec::TurnUsage { .. } => Body::Usage(footer::TurnUsage::new(cx)),
             Spec::Group(_) => Body::Group(grouping::GroupView::new(cx, 0)),
             Spec::Reply(_) => Body::Tail(quiet::Tail::new(cx, wrapper)),
@@ -3564,18 +3580,19 @@ mod tests {
         ]));
         // Messages outside the store are keyed by their positions.
         let part = |message, part| Spec::Part { message: MessageKey(message), part };
+        let latest = Some(MessageKey(2));
         assert_eq!(
-            reduce(Messages::of(&list), false),
+            reduce(Messages::of(&list), false, latest),
             vec![
                 Spec::Message(MessageKey(0)),
                 part(1, Part::Reasoning(1)),
                 part(1, Part::Text(0)),
                 part(1, Part::Tool(3)),
                 part(2, Part::Text(0)),
-                Spec::Footer(MessageKey(2)),
+                Spec::Footer { message: MessageKey(2), closes_previous: true },
             ]
         );
-        let usage = reduce(Messages::of(&list), true);
+        let usage = reduce(Messages::of(&list), true, latest);
         assert_eq!(
             usage.last(),
             Some(&Spec::TurnUsage { messages: vec![MessageKey(1), MessageKey(2)], previous: None })

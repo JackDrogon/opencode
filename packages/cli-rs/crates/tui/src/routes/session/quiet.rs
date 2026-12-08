@@ -92,7 +92,7 @@ fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>, reveal: bool)
             }
         }
         // Revealed, each footer shows in full.
-        Spec::Footer(key) => match index.assistant(*key) {
+        Spec::Footer { message: key, .. } => match index.assistant(*key) {
             _ if reveal => Role::Shown,
             Some(assistant) if assistant.error.is_some() || assistant.retry.is_some() => Role::Shown,
             _ => Role::Hidden,
@@ -185,7 +185,7 @@ pub fn project(
             continue;
         }
         // A compaction counts too: its live line says `Compacting` until it ends in place.
-        if let Spec::Message(key) | Spec::Part { message: key, .. } | Spec::Footer(key) = &spec
+        if let Spec::Message(key) | Spec::Part { message: key, .. } | Spec::Footer { message: key, .. } = &spec
             && tail
             && (!matches!(role, Role::Aside) || compaction(index, *key))
             && open.messages.last() != Some(key)
@@ -975,7 +975,7 @@ mod tests {
                 Spec::Message(_) => "message".to_owned(),
                 Spec::Part { part: Part::Text(_), .. } => "text".to_owned(),
                 Spec::Part { .. } => "tool".to_owned(),
-                Spec::Footer(_) => "footer".to_owned(),
+                Spec::Footer { .. } => "footer".to_owned(),
                 Spec::Group(group) => format!("group:{}", group.size),
                 Spec::Reply(reply) => format!("reply:{}:{}", reply.start.0, reply.live),
                 _ => "other".to_owned(),
@@ -1004,11 +1004,11 @@ mod tests {
             part(1, Part::Reasoning(0)),
             part(1, Part::Tool(1)),
             part(1, Part::Text(0)),
-            Spec::Footer(MessageKey(1)),
+            Spec::Footer { message: MessageKey(1), closes_previous: true },
             Spec::Message(MessageKey(2)),
             part(3, Part::Tool(0)),
             part(3, Part::Text(0)),
-            Spec::Footer(MessageKey(3)),
+            Spec::Footer { message: MessageKey(3), closes_previous: true },
         ];
         (list, rows)
     }
@@ -1069,7 +1069,7 @@ mod tests {
             Spec::Message(MessageKey(0)),
             part(1, Part::Tool(0)),
             part(1, Part::Text(0)),
-            Spec::Footer(MessageKey(1)),
+            Spec::Footer { message: MessageKey(1), closes_previous: true },
             Spec::Message(MessageKey(2)),
         ];
         // It ends the reply before it, and starts its own.

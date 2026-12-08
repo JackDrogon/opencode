@@ -47,8 +47,13 @@ export type ProjectionEntry = {
 
 /** Hydrate a fresh history batch in one pass rather than merging one leaf at a time. */
 export function projectEntries(entries: ProjectionEntry[]): SessionRow[] {
-  const nodes = groupEntries(entries, (item) => item.path ?? [])
-  return nodes.map((node, index) => {
+  // Place the latest-only footer after grouping so it is never a group boundary.
+  const footerOffset = entries.findIndex(
+    (item) => item.entry.type === "assistant-footer" && item.closesPrevious === false,
+  )
+  const footer = entries[footerOffset]?.entry
+  const nodes = groupEntries(footer ? entries.toSpliced(footerOffset, 1) : entries, (item) => item.path ?? [])
+  const rows = nodes.map((node, index) => {
     if (node.type === "entry") return node.entry.entry
     const next = nodes[index + 1]
     const completed =
@@ -62,6 +67,14 @@ export function projectEntries(entries: ProjectionEntry[]): SessionRow[] {
         ))
     return sessionGroup({ ...node, children: node.children.map(unwrap) }, completed)
   })
+  if (!footer) return rows
+
+  // A group can straddle the footer's logical offset (e.g. a later instruction load).
+  let index = 0
+  let offset = 0
+  while (offset < footerOffset) offset += nodes[index++].size
+  rows.splice(index, 0, footer)
+  return rows
 }
 
 function sessionGroup(node: Extract<SessionNode, { type: "group" }>, completed: boolean): SessionGroup {
@@ -142,7 +155,7 @@ export function append(
 }
 
 export function completePrevious(rows: SessionRow[], index = rows.length) {
-  const previous = rows[index - 1]
+  const previous = rows[index - (rows[index - 1]?.type === "assistant-footer" ? 2 : 1)]
   if (previous?.type === "group") previous.completed = true
 }
 
