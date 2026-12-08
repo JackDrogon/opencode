@@ -1607,6 +1607,7 @@ test("tracks session status from active sessions and execution events", async ()
       return assistant?.type === "assistant" && assistant.retry?.attempt === 2
     })
     await wait(() => rows.some((row) => row.type === "assistant-footer" && row.messageID === "message-retry"))
+    const retryFooter = rows.find((row) => row.type === "assistant-footer")!
     emitEvent(events, {
       id: "evt_retry_next_step",
       created: 2_000,
@@ -1624,7 +1625,9 @@ test("tracks session status from active sessions and execution events", async ()
       const assistant = data.session.message.get("session-retry", "message-retry")
       return assistant?.type === "assistant" && assistant.retry === undefined
     })
-    await wait(() => !rows.some((row) => row.type === "assistant-footer" && row.messageID === "message-retry"))
+    const restartedFooters = rows.filter((row) => row.type === "assistant-footer")
+    expect(restartedFooters).toHaveLength(1)
+    expect(restartedFooters[0]).toBe(retryFooter)
     expect(data.session.message.list("session-retry").filter((message) => message.type === "assistant")).toHaveLength(1)
     emitEvent(events, {
       id: "evt_retry_scheduled_again",
@@ -1747,6 +1750,64 @@ test("tracks session status from active sessions and execution events", async ()
       autoCompactionRow,
     )
     expect(rows.some((row) => row.type === "message" && row.messageID === "msg_compaction_ended")).toBeFalse()
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a step that hands over to its tools keeps the reply footer while nothing else arrives", async () => {
+  const events = createEventStream()
+  const calls = createFetch(() => undefined, events)
+  const step = { sessionID: "session-tools", assistantMessageID: "message-tools" }
+  let data!: ReturnType<typeof useData>
+  let rows!: SessionRow[]
+
+  function Probe() {
+    data = useData()
+    rows = createSessionRows(() => step.sessionID)
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <TestTuiContexts>
+      <ClientProvider api={createApi(calls.fetch)}>
+        <ProjectProvider>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ProjectProvider>
+      </ClientProvider>
+    </TestTuiContexts>
+  ))
+  const footers = () => rows.flatMap((row) => (row.type === "assistant-footer" ? [row.messageID] : []))
+
+  try {
+    emitEvent(events, {
+      id: "evt_tools_step_started",
+      created: 0,
+      type: "session.step.started",
+      durable: durable(step.sessionID),
+      data: { ...step, started: 0, agent: "build", model: { id: "model", providerID: "provider" } },
+    })
+    await wait(() => footers().length > 0)
+    emitEvent(events, {
+      id: "evt_tools_step_ended",
+      created: 1,
+      type: "session.step.ended",
+      durable: durable(step.sessionID, 1),
+      data: {
+        ...step,
+        finish: "tool-calls",
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })
+    await wait(() => {
+      const message = data.session.message.get(step.sessionID, step.assistantMessageID)
+      return message?.type === "assistant" && message.finish === "tool-calls"
+    })
+    // No later event rebuilds the rows here: the next step's first token can take seconds, and v1 keeps the footer.
+    expect(footers()).toEqual([step.assistantMessageID])
   } finally {
     app.renderer.destroy()
   }
@@ -1933,7 +1994,7 @@ test("restores queued compaction from durable pending input", async () => {
       },
     })
     await wait(() => rows.some((row) => row.type === "part"))
-    expect(rows.map((row) => row.type)).toEqual(["part", "compaction-queued", "compaction-queued"])
+    expect(rows.map((row) => row.type)).toEqual(["part", "assistant-footer", "compaction-queued", "compaction-queued"])
 
     emitEvent(events, {
       id: "evt_compaction_started",

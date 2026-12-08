@@ -131,6 +131,7 @@ test("medium hydration keeps production shape plus instruction groups", () => {
     "exploration:2",
     "instructions:2",
     "part",
+    "assistant-footer",
   ])
 })
 
@@ -246,7 +247,12 @@ test("questions stand alone at every level and end an activity run", () => {
     false,
     "low",
   )
-  expect(rows.map((row) => (row.type === "group" ? row.kind : row.type))).toEqual(["activity", "part", "activity"])
+  expect(rows.map((row) => (row.type === "group" ? row.kind : row.type))).toEqual([
+    "activity",
+    "part",
+    "activity",
+    "assistant-footer",
+  ])
 })
 
 test("a thought still streaming counts as finished once a later row closes its group", () => {
@@ -301,7 +307,7 @@ test("a running script's changes fold into its activity at low and show under it
   const open = { ...assistant("a", [tool("r1", "read"), script]), time: { created: 1 } }
   const shape = (verbosity: "low" | "medium" | "high") =>
     reduceSessionRows([open], new Set(), false, verbosity).map((row) => (row.type === "group" ? row.kind : row.type))
-  expect(shape("low")).toEqual(["activity"])
-  expect(shape("medium")).toEqual(["exploration", "part"])
-  expect(shape("high")).toEqual(["exploration", "part"])
+  expect(shape("low")).toEqual(["activity", "assistant-footer"])
+  expect(shape("medium")).toEqual(["exploration", "part", "assistant-footer"])
+  expect(shape("high")).toEqual(["exploration", "part", "assistant-footer"])
 })

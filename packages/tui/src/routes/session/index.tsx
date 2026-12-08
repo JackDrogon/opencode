@@ -109,6 +109,7 @@ import {
   cacheReuseDrop,
   completeGroupBoundary,
   createSessionRows,
+  endsTurn,
   messageBoundaryIDs,
   resolvePart,
   sessionRowID,
@@ -2259,8 +2260,13 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const model = createMemo(() => displayName(props.message.model, ctx.models()))
   const messages = createMemo(() => data.session.message.list(ctx.sessionID))
   const turn = () => ({ index: ctx.messageIndex(props.message.id), legacy: ctx.legacyTurns() })
-  const duration = createMemo(() => SessionTurn.duration(messages(), props.message, turn()))
-  const tokensPerSecond = createMemo(() => SessionTurn.tokensPerSecond(messages(), props.message, turn()))
+  // Like v1's running reply, a step whose turn goes on names only the agent and model: its turn has no duration,
+  // rate or reply to copy yet, even while the next step waits for its first token.
+  const settled = createMemo(() => endsTurn(props.message))
+  const duration = createMemo(() => (settled() ? SessionTurn.duration(messages(), props.message, turn()) : 0))
+  const tokensPerSecond = createMemo(() =>
+    settled() ? SessionTurn.tokensPerSecond(messages(), props.message, turn()) : undefined,
+  )
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
@@ -2306,7 +2312,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
           </Show>
         </text>
         {/* A control, not reply text, so mouse selections skip it. */}
-        <Show when={props.message.time.completed !== undefined && config.data.mouse}>
+        <Show when={settled() && props.message.time.completed !== undefined && config.data.mouse}>
           <text
             fg={theme.text.action.secondary.base}
             flexShrink={0}
