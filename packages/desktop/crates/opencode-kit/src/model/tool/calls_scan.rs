@@ -139,6 +139,7 @@ struct RawInputFlags {
     exec: bool,
     llm: bool,
     question: bool,
+    task: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -160,6 +161,7 @@ enum RawInputField {
     Agent,
     SubagentType,
     SessionId,
+    TaskId,
     Background,
     Persistent,
     Offset,
@@ -180,6 +182,7 @@ struct RawInputState<'de> {
     llm_label: Option<Box<str>>,
     llm_model: Option<Box<str>>,
     llm_prompt: Option<Box<str>>,
+    task_id: Option<Box<str>>,
 }
 
 impl<'de> RawInputState<'de> {
@@ -193,6 +196,7 @@ impl<'de> RawInputState<'de> {
                 exec: raw_tool == "execute",
                 llm: matches!(raw_tool, "llm" | CODEMODE_LLM_TOOL),
                 question: raw_tool == "question",
+                task: raw_tool == "task",
             },
             scan: InputScanBuilder::empty(),
             persistent: None,
@@ -201,6 +205,7 @@ impl<'de> RawInputState<'de> {
             llm_label: None,
             llm_model: None,
             llm_prompt: None,
+            task_id: None,
         }
     }
 
@@ -224,6 +229,7 @@ impl<'de> RawInputState<'de> {
             "agent" => Some(RawInputField::Agent),
             "subagent_type" => Some(RawInputField::SubagentType),
             "sessionID" => Some(RawInputField::SessionId),
+            "task_id" if self.flags.task => Some(RawInputField::TaskId),
             "background" => Some(RawInputField::Background),
             "persistent" if self.flags.shell => Some(RawInputField::Persistent),
             "offset" => Some(RawInputField::Offset),
@@ -288,6 +294,9 @@ impl<'de> RawInputState<'de> {
             RawInputField::SessionId => {
                 self.scan.f.input_session_id = atom.into_boxed_str().filter(|x| !x.is_empty());
             }
+            RawInputField::TaskId => {
+                self.task_id = atom.into_boxed_str().filter(|x| !x.is_empty());
+            }
             RawInputField::Background => self.scan.input_background = atom.as_bool(),
             RawInputField::Persistent => self.persistent = atom.as_bool(),
             RawInputField::Offset => self.scan.f.offset = atom.as_i64(),
@@ -322,6 +331,9 @@ impl<'de> RawInputState<'de> {
         }
         if self.flags.llm {
             self.scan.f.llm_subtitle = self.llm_label.or(self.llm_model).or(self.llm_prompt);
+        }
+        if self.task_id.is_some() {
+            self.scan.f.input_session_id = self.task_id;
         }
         if self.scan.has_non_empty_path() {
             self.scan.input_draws_card = if self.flags.edit {

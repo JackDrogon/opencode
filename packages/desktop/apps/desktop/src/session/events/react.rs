@@ -295,7 +295,11 @@ impl App {
                 crate::plugin_host::server_event(self, ty, &full_arc);
                 crate::plugin_host::drop_arc_value_off_ui(full_arc);
             }
-        } else if !super::tool_progress::is_null_event_data(&e.data) {
+        } else if !super::tool_progress::is_null_event_data(&e.data)
+            // A typed progress frame without raw metadata still has a compact header for the
+            // parent task row, not a lossless event for plugins or fixture recording.
+            && (ty != "session.tool.progress" || data.get("sessionID").is_some())
+        {
             if matches!(*self.source, Source::Fixture) {
                 self.fixture_run.served.record(ty, data);
             }
@@ -323,15 +327,19 @@ impl App {
                 }
                 shows
             });
-            return done.transcript
+            return (ty == "session.tool.progress" && self.note_agent(ty, data, sid))
+                || (done.transcript
                 && (self.showing_transcript_directly(sid)
                     || (done.child_summary
-                        && shows_family.unwrap_or_else(|| self.shows_transcript(sid))));
+                        && shows_family.unwrap_or_else(|| self.shows_transcript(sid)))));
         }
         let mut changed = (is_execution_ended(ty)
             || matches!(
                 ty,
                 "session.tool.called" | "session.reasoning.started" | "session.execution.started"
+                    | "session.tool.input.started" | "session.tool.success" | "session.tool.failed"
+                    | "session.step.started" | "session.step.ended" | "session.step.failed"
+                    | "session.retry.scheduled" | "session.revert.committed" | "session.revert.cleared"
             ))
             && self.note_agent(ty, data, sid);
         changed |= crate::subagents::marks::event(self, ty, data, sid, &done.deleted);

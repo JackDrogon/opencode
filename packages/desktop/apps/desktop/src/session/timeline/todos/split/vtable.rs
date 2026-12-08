@@ -59,6 +59,7 @@ pub(crate) struct SessionOverlaysModule {
     pub(super) tool_dismiss_step: fn(&mut App, &mut Tx) -> bool,
 
     pub(crate) ar_note_agent: fn(&mut App, &str, &Value, &str) -> bool,
+    pub(crate) ar_reset_live_progress: fn(&mut App),
     pub(crate) ar_forget_steps: fn(&mut App, &str),
     pub(crate) ar_agent_run: fn(&App, &str, &str, Option<&str>, &ToolStatus) -> Run,
     pub(crate) ar_run_started: fn(&App, &str, Option<i64>) -> i64,
@@ -111,6 +112,7 @@ pub(super) fn build_module() -> SessionOverlaysModule {
         tool_dismiss_step: crate::tool_open::dismiss_tool_step_impl,
 
         ar_note_agent: |s, ty, data, sid| agent_rows::note_agent(s, ty, data, sid),
+        ar_reset_live_progress: |s| agent_rows::reset_live_progress(s),
         ar_forget_steps: |s, child| agent_rows::forget_agent_steps(s, child),
         ar_agent_run: |s, parent, call, child, status| {
             agent_rows::agent_run(s, parent, call, child, status)

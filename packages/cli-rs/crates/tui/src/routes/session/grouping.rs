@@ -16,6 +16,7 @@ use opencode_store::MessageKey;
 use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
 use super::messages::timestamp::{ActivityTimestamp, reasoning_end, tool_end};
+use super::tools::subagent;
 use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
@@ -650,6 +651,7 @@ struct Inner {
     events: Events,
     root: View,
     header: View,
+    subagent_hint: subagent::Hint,
     body: View,
     timestamp: ActivityTimestamp,
     /// The root group's permission-blocked rows, below it even when it is closed (`PendingEntries`).
@@ -716,9 +718,16 @@ enum Child {
 impl GroupView {
     pub fn new(cx: &Context<'_>, level: usize) -> Self {
         let header = View::new(cx.app).padding_edge(Edge::Left, INDENT);
+        let subagent_hint = subagent::Hint::new(cx);
         let body = View::new(cx.app).column().shrink(0.0);
         let outside = View::new(cx.app).column().shrink(0.0);
-        let root = View::new(cx.app).column().shrink(0.0).child(&header).child(&body).child(&outside);
+        let root = View::new(cx.app)
+            .column()
+            .shrink(0.0)
+            .child(&header)
+            .child(subagent_hint.root())
+            .child(&body)
+            .child(&outside);
         let inner = Rc::new(Inner {
             app: cx.app.clone(),
             theme: cx.tui.live_theme(),
@@ -726,6 +735,7 @@ impl GroupView {
             events: cx.events.clone(),
             root,
             header,
+            subagent_hint,
             body,
             timestamp: ActivityTimestamp::default(),
             outside,
@@ -817,6 +827,20 @@ impl GroupView {
             if cx.timestamps && header.is_some() && mode.is_none() { group_end(cx, group, pending) } else { None };
         inner.timestamp.update(cx, &inner.root, 2, end);
         inner.open.set(header.is_some() && mode.is_some());
+        let mut hint = false;
+        if header.is_some() && mode.is_none() && matches!(group.kind, Kind::Activity | Kind::Agents) {
+            group.each_entry(&mut |spec| {
+                if !hint
+                    && !pending.contains(spec)
+                    && let Spec::Part { message, part } = spec
+                    && let Some(message) = cx.assistant(*message)
+                    && let Some(SessionMessageAssistantContentItem::Tool(tool)) = part.resolve(message)
+                {
+                    hint = subagent::is_last(message, &tool.id);
+                }
+            });
+        }
+        inner.subagent_hint.update(cx, hint);
         inner.paint(header);
         let children = mode.map_or(&[][..], |_| &group.children[..]);
         inner.body.margin_edge(Edge::Top, if group.kind == Kind::Activity && mode.is_some() { 1 } else { 0 });

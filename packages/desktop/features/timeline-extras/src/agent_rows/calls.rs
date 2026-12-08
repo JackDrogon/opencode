@@ -84,6 +84,7 @@ pub struct Window {
     /// When the next call to the same child began (`Some(None)` when that isn't known), or None
     /// for the newest call.
     pub next: Option<Option<i64>>,
+    confirmed: bool,
 }
 
 fn is_call_to(t: &ToolPart, child: &str) -> bool {
@@ -120,14 +121,16 @@ pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -
         let Some(Message::Assistant(a)) = t.messages.get(mi) else { return None };
         if let Some(Part::Tool(tool)) = a.parts.get(pi) { Some(tool.as_ref()) } else { None }
     };
-    let began = call_began(host, scope, tool_at(loc)?);
+    let tool = tool_at(loc)?;
+    let began = call_began(host, scope, tool);
+    let confirmed = tool.payload.summary().meta_session_id() == Some(child);
     let next = next_loc.map(|nl| tool_at(nl).and_then(|nt| call_began(host, scope, nt)));
     let from = if k == 0 {
         began.or_else(|| host.session_info(child).map(|i| i.created).filter(|c| *c > 0))
     } else {
         began
     };
-    Some(Window { from, next })
+    Some(Window { from, next, confirmed })
 }
 
 /// How call `call` in `parent`, which started `child` or sent it more work, is going: only
@@ -135,16 +138,19 @@ pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -
 pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Option<&str>, status: &ToolStatus) -> Run {
     use super::{run_clock, run_started};
     let window = child.and_then(|c| window(host, parent, call, c));
+    let info = child.and_then(|c| host.session_info(c));
+    let show_progress = !call.is_empty() && info.is_some_and(|i| {
+        window.is_some_and(|w| w.confirmed) || i.parent.as_deref() == Some(parent)
+    });
     if let (Some(c), Some(w)) = (child, &window)
         && let Some(next) = &w.next
     {
         if !call.is_empty() {
             remove_live_timer(host.agent_rows(), host.server_scope(), call);
         }
-        return earlier_run(host, c, w, next, status);
+        return earlier_run(host, c, w, next, status, show_progress);
     }
     let from = window.and_then(|w| w.from);
-    let info = child.and_then(|c| host.session_info(c));
     // A recorded end belongs to this call unless a newer call woke the same child.
     // Raw Running is only a claim on the foreground step, not a second owner.
     let scope = host.server_scope();
@@ -214,12 +220,17 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
     }
     let result = (state == State::Done).then(|| child.and_then(|c| answer(host, c, from, None))).flatten();
     let error = (state == State::Failed).then(|| ended.and_then(|(_, o)| o.error()).and_then(first_line)).flatten();
-    Run { state, steps, taken, ms, live_time, live_time_id, result, error }
+    let progress = child.filter(|_| show_progress).map(|c| {
+        let start = from.or_else(|| info.map(|i| i.created).filter(|&at| at > 0));
+        let completed = ended.map(|(at, _)| at).or(last_idle);
+        super::progress::for_window(host, c, state, start, None, completed)
+    }).unwrap_or_default();
+    Run { state, steps, taken, progress, ms, live_time, live_time_id, result, error }
 }
 
 /// The run of a call a later one followed: done or failed when the child ended before the
 /// next call began, else Steered, its clock stopped there.
-pub fn earlier_run(host: &dyn AgentRowsHost, child: &str, w: &Window, next: &Option<i64>, status: &ToolStatus) -> Run {
+fn earlier_run(host: &dyn AgentRowsHost, child: &str, w: &Window, next: &Option<i64>, status: &ToolStatus, show_progress: bool) -> Run {
     let to = *next;
     let inside = |t: i64| w.from.is_none_or(|f| t >= f) && to.is_none_or(|n| t < n);
     let ended = get_scoped(&host.agent_rows().ends, host.server_scope(), child)
@@ -237,7 +248,12 @@ pub fn earlier_run(host: &dyn AgentRowsHost, child: &str, w: &Window, next: &Opt
     };
     let ms = w.from.zip(end).map(|(f, e)| (e - f).max(0));
     let result = (state == State::Done).then(|| answer(host, child, w.from, to)).flatten();
-    Run { state, steps, taken, ms, live_time: None, live_time_id: 0, result, error: None }
+    let progress = if show_progress {
+        super::progress::for_window(host, child, state, w.from, end.or(to), end)
+    } else {
+        Default::default()
+    };
+    Run { state, steps, taken, progress, ms, live_time: None, live_time_id: 0, result, error: None }
 }
 
 /// When the child's transcript shows it finished between `from` and `to`: its last step

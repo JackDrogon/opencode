@@ -1,11 +1,16 @@
 //! A subagent call's run, as the host tracks it for the background panel above the composer.
-//! The timeline draws subagents as events (`activity::event_row`), as Desktop's New timeline
-//! does: their titles and progress stay in that panel.
+//! The timeline draws the same run as a task event (`activity::event_row`).
 
 use std::borrow::Cow;
 
-use opencode_kit::model::ToolStatus;
-use rune::{Color, El, LiveText, TextStyle, text};
+use opencode_i18n::{integer, t};
+use opencode_kit::model::{ModelRef, ToolStatus};
+use rune::{Color, El, LiveText, TextStyle, icon, text};
+
+use crate::TimelineHost;
+use crate::palette::Pal;
+use crate::style::UI;
+use crate::turns::ToolRef;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -17,6 +22,20 @@ pub enum State {
     Steered,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum ActiveProgress {
+    Retry { attempt: u32, message: String },
+    Tool(String),
+}
+
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Progress {
+    pub active: Option<ActiveProgress>,
+    pub tool_calls: usize,
+    pub more: bool,
+    pub elapsed_ms: Option<i64>,
+}
+
 /// One call's run, as the host tracks it.
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -24,6 +43,7 @@ pub struct Run {
     /// The latest steps, newest last ("Read backoff.ts"), and how many came before them.
     pub steps: Vec<String>,
     pub taken: usize,
+    pub progress: Progress,
     /// How long it has run, or ran, in ms.
     pub ms: Option<i64>,
     /// Live-updated elapsed label for non-rolling running tiles (`None` when settled, negative
@@ -49,6 +69,7 @@ impl PartialEq for Run {
         self.state == other.state
             && self.steps == other.steps
             && self.taken == other.taken
+            && self.progress == other.progress
             && self.ms == other.ms
             && same_live
             && self.result == other.result
@@ -63,7 +84,17 @@ impl Run {
             ToolStatus::Error => State::Failed,
             ToolStatus::Completed => State::Done,
         };
-        Run { state, steps: Vec::new(), taken: 0, ms: None, live_time: None, live_time_id: 0, result: None, error: None }
+        Run {
+            state,
+            steps: Vec::new(),
+            taken: 0,
+            progress: Progress::default(),
+            ms: None,
+            live_time: None,
+            live_time_id: 0,
+            result: None,
+            error: None,
+        }
     }
 
     /// The one line that says where it is, borrowed without cloning its step, result, error, or
@@ -82,6 +113,123 @@ impl Run {
     pub fn line(&self) -> String {
         self.line_cow().into_owned()
     }
+}
+
+pub(crate) fn task_title<S: TimelineHost>(
+    s: &S,
+    call: ToolRef<'_>,
+    agent: Option<&str>,
+    title: &str,
+    child: Option<&str>,
+) -> String {
+    let summary = call.summary();
+    let requested = summary.input_session_id();
+    // A migrated task may open a new child when the requested task no longer exists.
+    let continuing =
+        requested.is_some() && (call.name != "task" || requested == summary.meta_session_id());
+    let agent = agent
+        .map(opencode_kit::model::capitalize)
+        .unwrap_or_else(|| t!("settings.roles.subagent.general.title").to_owned());
+    let task = if continuing {
+        t!("rune.subagent.task.continue", agent = agent)
+    } else {
+        t!("rune.subagent.task", agent = agent)
+    };
+    let description = if title.is_empty() {
+        t!("rune.session.chip.subagent")
+    } else {
+        title
+    };
+    let mut heading = format!("{task} — {description}");
+    let input = call.payload.input();
+    let requested_model = input["model"].as_str().filter(|m| !m.is_empty()).map(|m| {
+        let (reference, variant) = m.split_once('#').unwrap_or((m, ""));
+        let (provider, id) = reference.split_once('/').unwrap_or(("", reference));
+        ModelRef {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            variant: variant.to_owned(),
+        }
+    });
+    if let Some(model) = requested_model
+        .as_ref()
+        .or_else(|| child.and_then(|c| s.subagent_model_ref(c)))
+    {
+        let label = if model.provider.is_empty() {
+            model.id.clone()
+        } else {
+            s.model_name(model)
+        };
+        heading.push_str(" · ");
+        heading.push_str(&label);
+        if !opencode_kit::model::is_default_effort(&model.variant) {
+            heading.push_str(" · ");
+            heading.push_str(&model.variant);
+        }
+    }
+    heading
+}
+
+pub(crate) fn progress_line(p: &Pal, run: &Run, inset: f32) -> Option<El> {
+    let (label, ink) = match &run.progress.active {
+        Some(ActiveProgress::Retry { attempt, message }) => {
+            let retry = t!(
+                "rune.subagent.retry",
+                attempt = integer(i64::from(*attempt))
+            );
+            let label = if message.is_empty() {
+                retry
+            } else {
+                format!("{retry} · {message}")
+            };
+            (label, p.danger)
+        }
+        Some(ActiveProgress::Tool(label)) => (label.clone(), p.muted),
+        None => {
+            let Progress {
+                tool_calls,
+                more,
+                elapsed_ms,
+                ..
+            } = &run.progress;
+            let mut parts = Vec::with_capacity(2);
+            if *tool_calls > 0 {
+                let mut count = integer(*tool_calls as i64);
+                if *more {
+                    count.push('+');
+                }
+                let plural_count = if *more { (*tool_calls).max(2) } else { *tool_calls };
+                let phrase = opencode_i18n::plural_text(
+                    opencode_i18n::plural_key!("rune.subagent.toolcalls"),
+                    plural_count as u64,
+                );
+                parts.push(opencode_i18n::render(phrase, &[("count", &count)]));
+            }
+            parts.extend(elapsed_ms.map(crate::turns::elapsed));
+            if parts.is_empty() {
+                return None;
+            }
+            (parts.join(" · "), p.muted)
+        }
+    };
+    Some(
+        text(label)
+            .key("task-progress")
+            .font(UI)
+            .color(ink)
+            .dir(rune::Direction::Auto)
+            .pl(inset)
+            .min_w(0.0)
+            .truncate_fade(),
+    )
+}
+
+pub(crate) fn child_chevron(p: &Pal) -> El {
+    icon(&rune_theme_opencode::icons::CHEVRON_RIGHT, 12.0)
+        .key("open-child")
+        .color(p.icon_muted)
+        .mirror_in_rtl()
+        .a11y_hidden()
 }
 
 /// "12s", "1m 05s", "1h 02m" (`formatElapsed`).

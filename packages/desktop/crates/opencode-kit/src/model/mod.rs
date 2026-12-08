@@ -31,6 +31,7 @@ mod prose;
 mod reasoning;
 mod session;
 mod tool;
+pub(crate) use tool::progress_title;
 pub(crate) mod transcript;
 pub mod turn;
 

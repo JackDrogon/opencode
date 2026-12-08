@@ -478,7 +478,7 @@ pub fn calls<S: TimelineHost>(
 /// A subagent's event on its row (`timeline-subagent`): nothing while its call is still being
 /// written.
 pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step, stagger: usize) -> El {
-    let call = step.tool_ref().map(|t| (t.id, t.status));
+    let call = step.tool_ref();
     let row = activity::step_event(step).map_or_else(col, |e| {
         event_row::subagent_with(s, p, session, &e, call, stagger)
     });

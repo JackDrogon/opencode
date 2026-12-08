@@ -593,12 +593,12 @@ fn collect_open_shell_ids<'a>(expanded: &'a Disclosures, row_key: &str, sub_pref
     out
 }
 
-fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>, live_id: u64) -> u64 {
-    if error.is_none() && model.is_none() && live_id == 0 {
+fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>, live_id: u64, progress: Option<&subagent_card::Progress>) -> u64 {
+    if error.is_none() && model.is_none() && live_id == 0 && progress.is_none() {
         return 0;
     }
     let mut h = DefaultHasher::new();
-    (error, model.map(|m| (&m.provider, &m.id)), live_id).hash(&mut h);
+    (error, model, live_id, progress).hash(&mut h);
     h.finish()
 }
 
@@ -609,26 +609,20 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
     let resolved = event
         .as_ref()
         .and_then(|e| s.resolve_subagent_owned(session, e.subagent_target()));
+    let model = resolved.as_deref().and_then(|child| s.subagent_model_ref(child));
     if !s.timeline_tiles() {
-        let err = step.tool_ref().and_then(|t| {
-            let e = event.as_ref().filter(|e| {
-                e.error.is_none() && e.verb != crate::activity::events::Verb::Stopped
-            })?;
-            let run = s.subagent_run(session, t.id, resolved.as_deref(), t.status);
-            (e.failed || run.state == subagent_card::State::Failed)
-                .then_some(run.error)
-                .flatten()
+        let run = step.tool_ref().map(|t| s.subagent_run(session, t.id, resolved.as_deref(), t.status));
+        let err = run.as_ref().and_then(|run| {
+            let e = event.as_ref().filter(|e| e.error.is_none() && e.verb != crate::activity::events::Verb::Stopped)?;
+            (e.failed || run.state == subagent_card::State::Failed).then_some(run.error.as_deref()).flatten()
         });
         return (
             can_open.then_some(resolved).flatten(),
             can_open,
-            subagent_detail(err.as_deref(), None, 0),
+            subagent_detail(err, model, 0, run.as_ref().map(|run| &run.progress)),
             None,
         );
     }
-    let model = resolved
-        .as_deref()
-        .and_then(|child| s.subagent_model_ref(child));
     if let Some(t) = step.tool_ref() {
         let run = s.subagent_run(session, t.id, resolved.as_deref(), t.status);
         let waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
@@ -651,7 +645,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         (
             resolved,
             can_open,
-            subagent_detail(run.error.as_deref(), model, live_id),
+            subagent_detail(run.error.as_deref(), model, live_id, Some(&run.progress)),
             Some((tag, ms, waiting)),
         )
     } else {
@@ -663,7 +657,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         (
             resolved,
             can_open,
-            subagent_detail(None, model, 0),
+            subagent_detail(None, model, 0, None),
             Some((0, ms, false)),
         )
     }

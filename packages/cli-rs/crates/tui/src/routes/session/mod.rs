@@ -15,6 +15,7 @@ pub mod queued;
 pub mod quiet;
 pub mod scroll;
 pub mod sidebar;
+mod subagent_progress;
 pub mod tools;
 
 use opencode_api::generated::SessionMessageAssistantContentItem;

@@ -11,7 +11,11 @@ use opencode_tui::{Deps, Route};
 use opentui::prelude::Color;
 use serde_json::{Value, json};
 
-fn fake(messages: Vec<Value>, permissions: Vec<Value>) -> Fake {
+fn fake(
+    messages: Vec<Value>,
+    permissions: Vec<Value>,
+    child_messages: impl Fn(&support::Seen) -> support::Reply + Send + Sync + 'static,
+) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
         ("GET", "/api/session/ses_t") => (200, json!({ "data": session("ses_t", "Tools") })),
@@ -21,7 +25,7 @@ fn fake(messages: Vec<Value>, permissions: Vec<Value>) -> Fake {
         ("GET", "/api/session/ses_t/message") => {
             (200, json!({ "data": messages.iter().rev().collect::<Vec<_>>(), "cursor": {} }))
         }
-        ("GET", "/api/session/ses_child/message") => (200, json!({ "data": [], "cursor": {} })),
+        ("GET", "/api/session/ses_child/message") => child_messages(seen),
         ("GET", "/api/permission/request") => (200, support::list("/project", json!(permissions))),
         ("GET", "/api/shell/sh_1/output") => (
             200,
@@ -90,11 +94,15 @@ fn open(width: u16, height: u16, messages: Vec<Value>, permissions: Vec<Value>) 
 }
 
 fn open_with(width: u16, height: u16, messages: Vec<Value>, permissions: Vec<Value>, session: Session) -> Tools {
-    let fake = fake(messages, permissions);
+    let fake = fake(messages, permissions, |_| (200, json!({ "data": [], "cursor": {} })));
+    mount_tools(width, height, fake, Session { verbosity: Some(Verbosity::High), ..session })
+}
+
+fn mount_tools(width: u16, height: u16, fake: Fake, session: Session) -> Tools {
     let seen = fake.log();
     let info = Info {
         animations: Some(false),
-        session: Some(Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..session }),
+        session: Some(Session { grouping: Some(Grouping::None), ..session }),
         ..Info::default()
     };
     let deps =
@@ -632,7 +640,7 @@ fn a_subagent_row_opens_its_child_session() {
     let messages = turn(vec![
         timed(
             "c1",
-            "task",
+            "subagent",
             running(
                 json!({ "description": "Survey the views", "subagent_type": "explore", "model": "provider/model#high" }),
                 json!({ "sessionID": "ses_child" }),
@@ -644,17 +652,37 @@ fn a_subagent_row_opens_its_child_session() {
             completed(
                 json!({ "description": "Check the docs", "agent": "general", "model": "provider/model#default" }),
                 "done",
-                json!({ "sessionID": "ses_child", "status": "running" }),
+                json!({ "sessionId": "ses_child", "status": "running" }),
             ),
         ),
-        timed("c3", "task", completed(json!({ "description": "Resume", "sessionID": "ses_child" }), "done", json!({}))),
+        timed(
+            "c3",
+            "task",
+            completed(
+                json!({ "description": "Resume", "task_id": "ses_child", "subagent_type": "explore" }),
+                "done",
+                json!({ "sessionId": "ses_child" }),
+            ),
+        ),
+        timed(
+            "c4",
+            "task",
+            completed(
+                json!({ "description": "Replace", "task_id": "ses_missing" }),
+                "done",
+                json!({ "sessionId": "ses_child" }),
+            ),
+        ),
     ]);
     let h = open(100, 30, messages, Vec::new());
     let screen = h.wait_for_all(&[
-        "   ⋯ Explore Subagent — Survey the views · provider/model (high)\n",
-        "   ✓ General Subagent — Check the docs · provider/model\n",
-        "   ↳ Continue subagent — Resume\n",
+        "   ⋯ Explore Task — Survey the views · provider/model (high)\n",
+        "   ✓ General Task — Check the docs · provider/model\n",
+        "   ↳ Continue Explore Task — Resume\n",
+        "   ✓ General Task — Replace\n",
+        "view subagents",
     ]);
+    assert_eq!(screen.matches("view subagents").count(), 1, "{screen}");
     assert!(!screen.contains("Background"), "{screen}");
 
     h.click("Check the docs");
@@ -679,14 +707,14 @@ fn a_subagent_row_follows_its_child_status() {
         ),
     )]);
     let h = open(100, 30, messages, Vec::new());
-    h.wait_for("   ✓ General Subagent — Check the docs\n");
+    h.wait_for("   ✓ General Task — Check the docs\n");
     let child = support::merge(session("ses_child", "Child work"), json!({ "parentID": "ses_t" }));
     h.tui.data.remember(serde_json::from_value(child).unwrap());
     let child = SessionID("ses_child".into());
     h.tui.data.set_status(&child, opencode_store::SessionStatus::Running);
-    h.wait_for("   ⋯ General Subagent — Check the docs\n");
+    h.wait_for("   ⋯ General Task — Check the docs\n");
     h.tui.data.set_status(&child, opencode_store::SessionStatus::Idle);
-    h.wait_for("   ✓ General Subagent — Check the docs\n");
+    h.wait_for("   ✓ General Task — Check the docs\n");
     let usage = support::event(
         "ses_child",
         "session.usage.updated",
@@ -698,7 +726,105 @@ fn a_subagent_row_follows_its_child_status() {
         }),
     );
     h.tui.data.apply([usage]);
-    h.wait_for("   ✓ General Subagent — Check the docs · $0.45\n");
+    h.wait_for("   ✓ General Task — Check the docs · $0.45\n");
+}
+
+#[test]
+fn collapsed_subagent_group_moves_its_hint_to_the_last_call_when_opened() {
+    let messages = turn(vec![
+        timed("c1", "subagent", completed(json!({ "description": "First pass" }), "done", json!({}))),
+        timed("c2", "task", completed(json!({ "description": "Second pass" }), "done", json!({}))),
+    ]);
+    let fake = fake(messages, Vec::new(), |_| support::not_found());
+    let h = mount_tools(100, 30, fake, Session { verbosity: Some(Verbosity::Medium), ..Session::default() });
+    let closed = h.wait_for_all(&["Launched 2 agents", "view subagents"]);
+    assert!(!closed.contains("Second pass"), "{closed}");
+    h.click("Launched 2 agents");
+    let open = h.wait_for_all(&["General Task — Second pass", "view subagents"]);
+    assert_eq!(open.matches("view subagents").count(), 1, "{open}");
+    assert!(open.find("Second pass") < open.find("view subagents"), "{open}");
+}
+
+#[test]
+fn a_subagent_row_shares_its_bounded_summary_and_shows_live_events() {
+    let call = |id, description| {
+        timed(
+            id,
+            "subagent",
+            completed(json!({ "description": description }), "done", json!({ "sessionID": "ses_child" })),
+        )
+    };
+    let messages = turn(vec![call("c1", "First pass"), call("c2", "Second pass")]);
+    let fake = fake(messages, Vec::new(), |seen| {
+        assert_eq!(seen.param("type"), "assistant");
+        let cursor = seen.param("cursor");
+        let index = cursor.parse::<usize>().unwrap_or_default();
+        let limit = if index == 5 { "1" } else { "200" };
+        assert_eq!(seen.param("limit"), limit);
+        assert_eq!(seen.param("order"), if index == 0 { "desc" } else { "" });
+        let page: Vec<Value> = (0..limit.parse::<usize>().unwrap())
+            .map(|offset| {
+                json!({
+                    "id": format!("msg_{index}_{offset}"), "type": "assistant", "agent": "build",
+                    "model": { "providerID": "provider", "id": "model" },
+                    "time": { "created": 1500, "completed": 2501 },
+                    "content": [tool("read_child", "read", running(json!({}), json!({})))],
+                })
+            })
+            .collect();
+        (200, json!({ "data": page, "cursor": { "next": (index + 1).to_string() } }))
+    });
+    let h = mount_tools(100, 30, fake, Session { verbosity: Some(Verbosity::High), ..Session::default() });
+    h.wait_for("General Task — Second pass");
+    let child =
+        support::merge(session("ses_child", "Child work"), json!({ "parentID": "ses_elsewhere", "cost": 0.45 }));
+    h.tui.data.remember(serde_json::from_value(child).unwrap());
+    let idle = h.wait_for_all(&["1000+ toolcalls · 2.5s", "Second pass · $0.45"]);
+    assert_eq!(idle.matches("1000+ toolcalls · 2.5s").count(), 2, "{idle}");
+    assert_eq!(support::lines(&h.seen).iter().filter(|line| line.ends_with("ses_child/message")).count(), 6);
+
+    let child = SessionID::from("ses_child");
+    h.tui.data.set_status(&child, opencode_store::SessionStatus::Running);
+    let emit = |kind, seq, extra| {
+        h.tui.data.apply([support::event(
+            "ses_child",
+            kind,
+            seq,
+            support::merge(
+                json!({ "sessionID": "ses_child", "assistantMessageID": "msg_live", "id": "call_live" }),
+                extra,
+            ),
+        )]);
+    };
+    emit("session.tool.input.started", 1, json!({ "name": "bash" }));
+    h.wait_for("↳ Shell");
+    emit("session.tool.progress", 2, json!({ "metadata": { "label": "Checking output" } }));
+    h.wait_for("↳ Shell Checking output");
+    emit("session.tool.success", 3, json!({ "content": [], "executed": true }));
+    emit("session.tool.progress", 4, json!({ "metadata": { "title": "Old progress" } }));
+    let screen = h.wait_for("↳ Shell Checking output");
+    assert!(!screen.contains("Old progress"), "{screen}");
+    emit(
+        "session.retry.scheduled",
+        5,
+        json!({
+            "attempt": 2, "at": 11000, "error": { "type": "unknown", "message": "Please retry" },
+        }),
+    );
+    h.wait_for("↳ Retrying (attempt 2) · Please retry");
+    assert_eq!(h.fg("Please retry"), h.tui.page().text.feedback.error.base);
+    emit(
+        "session.step.started",
+        6,
+        json!({
+            "agent": "build", "model": { "providerID": "provider", "id": "model" }, "started": 11000,
+        }),
+    );
+    let screen = h.wait_for("1000+ toolcalls");
+    assert!(
+        !screen.contains("Please retry") && !screen.contains("Checking output") && !screen.contains("2.5s"),
+        "{screen}"
+    );
 }
 
 #[test]

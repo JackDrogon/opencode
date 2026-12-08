@@ -11,7 +11,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use opencode_kit::model::{Notice, NoticeKind, ToolStatus};
+use opencode_kit::model::{Notice, NoticeKind};
 use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
 use rune::{El, Tracked, Transition, Tx, col, row, text};
 
@@ -23,6 +23,7 @@ use crate::diagram::DetailsSplitBridge;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{ROW_GAP, UI};
+use crate::turns::ToolRef;
 
 const ROW_H: f32 = 28.0;
 const CLASSIC_ROW_H: f32 = 16.0;
@@ -51,7 +52,7 @@ struct EventRowArgs<'a> {
 struct SubagentArgs<'a> {
     session: &'a str,
     event: &'a Event,
-    call: Option<(&'a str, &'a ToolStatus)>,
+    call: Option<ToolRef<'a>>,
     stagger: usize,
 }
 
@@ -336,12 +337,12 @@ where
 }
 
 pub(super) fn subagent_with<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, event: &Event, call: Option<(&str, &ToolStatus)>, stagger: usize,
+    s: &S, p: &Pal, session: &str, event: &Event, call: Option<ToolRef<'_>>, stagger: usize,
 ) -> El {
     if let Some(h) = HOOKS.get() {
         return (h.subagent_with)(s, p, SubagentArgs { session, event, call, stagger });
     }
-    let key_id = call.map(|(id, _)| id).or_else(|| event.confirmed_session()).or(event.title.as_deref()).unwrap_or("");
+    let key_id = call.map(|tool| tool.id).or_else(|| event.confirmed_session()).or(event.title.as_deref()).unwrap_or("");
     let mut buf = [0u8; 20];
     let stagger_str = format_u64(stagger as u64, &mut buf);
     unloaded_region(

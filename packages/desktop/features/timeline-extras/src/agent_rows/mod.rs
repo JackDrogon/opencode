@@ -6,6 +6,8 @@ use calls::{get_scoped, has_scoped, remove_scoped};
 pub use calls::{has_drawn_running_subagent_row, has_shown_running_subagent_row, wake_for_reentered_row};
 
 mod bytes;
+mod progress;
+pub use progress::{note_agent, reset_live_progress};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -231,7 +233,7 @@ impl Live {
         if steps.is_none() && began.is_none() && run.is_none() && ends.is_none() { return 0; }
         let mut h = std::hash::DefaultHasher::new();
         (
-            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.last().map(|(at, s)| (*at, s.as_str())))),
+            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.last().map(|(at, s)| (*at, s.as_str())), l.progress.as_ref().map(|p| p.version))),
             began.copied(),
             run.map(|r| match r {
                 LiveRun::Running { started_at } => (*started_at, None, None),
@@ -436,6 +438,7 @@ struct Log {
     dropped: usize,
     /// When the newest step it let go of came.
     dropped_at: i64,
+    progress: Option<Box<progress::Log>>,
 }
 
 /// "Read backoff.ts", "Grep reconnect", "Shell bun test": a tool call as a one-line step.
@@ -476,60 +479,6 @@ fn format_step_target(name: &str, target: Option<&str>) -> String {
 
 fn first_line(text: &str) -> Option<String> {
     text.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| l.trim_start_matches(['#', '*', '-', ' ']).to_owned())
-}
-
-/// Keeps [`Live`] up to date from one event; true when what it shows changed.
-pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &str) -> bool {
-    let now_ms = host.now_ms();
-    if ty == "session.tool.called"
-        && matches!(data["name"].as_str(), Some("subagent" | "task"))
-        && let Some(id) = data["id"].as_str()
-        && !has_scoped(&host.agent_rows().called, host.server_scope(), id)
-    {
-        let scope = host.server_scope().to_owned();
-        let rows = host.agent_rows_mut();
-        rows.called.insert((scope, id.to_owned()), now_ms);
-        if rows.called.len() > CALLED_CAP { rows.cap_called(); }
-    }
-    // A session we don't know yet may be a subagent that started while the link was down.
-    if sid.is_empty() || host.session_info(sid).is_some_and(|i| i.parent.is_none()) {
-        return false;
-    }
-    let step = match ty {
-        "session.tool.called" => step_of(data["name"].as_str().unwrap_or(""), &data["input"]),
-        "session.reasoning.started" => opencode_i18n::t!("ui.sessionTurn.status.thinking").to_owned(),
-        "session.execution.started" => {
-            let key = (host.server_scope().to_owned(), sid.to_owned());
-            return host.agent_rows_mut().step(LiveEvent::ExecutionStarted { key, now_ms });
-        }
-        "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
-            let outcome = if ty == "session.execution.succeeded" {
-                RunOutcome::Succeeded
-            } else if ty == "session.execution.interrupted" {
-                RunOutcome::Interrupted
-            } else {
-                let error = data["error"]["message"].as_str().or(data["error"].as_str()).map(str::to_owned);
-                RunOutcome::Failed { error }
-            };
-            let key = (host.server_scope().to_owned(), sid.to_owned());
-            return host.agent_rows_mut().step(LiveEvent::ExecutionEnded { key, outcome, now_ms });
-        }
-        _ => return false,
-    };
-    let scope = host.server_scope();
-    let began = get_scoped(&host.agent_rows().began, scope, sid).copied().unwrap_or(i64::MIN);
-    // The same step again, in the same run.
-    if get_scoped(&host.agent_rows().steps, scope, sid).and_then(|log| log.list.last()).is_some_and(|l| l.1 == step && l.0 >= began) {
-        return false;
-    }
-    let key = (scope.to_owned(), sid.to_owned());
-    let log = host.agent_rows_mut().steps.entry(key).or_default();
-    if log.list.len() >= LOG {
-        log.dropped += 1;
-        log.dropped_at = log.list.remove(0).0;
-    }
-    log.list.push((now_ms, step));
-    true
 }
 
 /// Drops `child`'s step log, so its row reads its steps from a freshly loaded page.

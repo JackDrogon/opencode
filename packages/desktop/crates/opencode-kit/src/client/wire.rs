@@ -64,6 +64,7 @@ pub enum Incoming {
         session_id: String,
         assistant_message_id: String,
         id: String,
+        title: Option<Box<str>>,
         location: Option<EventLocation>,
         raw_metadata: Option<Arc<str>>,
         prepared: Option<Arc<model::PreparedToolProgress>>,
@@ -138,6 +139,7 @@ impl Incoming {
                 session_id,
                 assistant_message_id,
                 id,
+                title,
                 location,
                 raw_metadata,
                 prepared,
@@ -161,6 +163,7 @@ impl Incoming {
                     .capacity()
                     .saturating_add(assistant_message_id.capacity())
                     .saturating_add(id.capacity())
+                    .saturating_add(title.as_ref().map_or(0, |title| title.len()))
                     .saturating_add(location.as_ref().map_or(0, EventLocation::heap_bytes))
                     .saturating_add(meta)
                     .saturating_add(prep)

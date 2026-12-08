@@ -143,16 +143,20 @@ fn backgrounds(h: &support::Harness) -> Vec<Color> {
     (0..30).flat_map(|y| (0..120).map(move |x| (x, y))).map(|(x, y)| capture.cell(x, y).unwrap().bg).collect()
 }
 
+fn assert_still_tools(screen: &str, layout: &str) {
+    assert!(screen.contains("⋯ npm test"), "{layout}:\n{screen}");
+    assert!(screen.contains("⋯ Explore Task — Survey the views"), "{layout}:\n{screen}");
+    assert!(!moving(screen), "{layout}: a spinner frame shows:\n{screen}");
+}
+
 #[test]
 fn off_draws_still_glyphs_and_asks_for_no_frames() {
     for layout in ["horizontal", "vertical"] {
         let h = mount(layout, false);
         let screen = h.app.text();
-        assert!(screen.contains("⋯ npm test"), "{layout}:\n{screen}");
-        assert!(screen.contains("⋯ Explore Subagent — Survey the views"), "{layout}:\n{screen}");
+        assert_still_tools(&screen, layout);
         assert!(screen.contains("⠋ Fix the parser") && screen.contains("⠋ Write docs"), "{layout}:\n{screen}");
         assert!(screen.contains("[⋯] esc interrupt"), "{layout}:\n{screen}");
-        assert!(!moving(&screen), "{layout}: a spinner frame shows:\n{screen}");
         settle(&h);
         let still = backgrounds(&h);
         assert_eq!(frames(&h, Duration::from_secs(3)), 0, "{layout}: frames with animations off");
@@ -173,9 +177,7 @@ fn turning_animations_off_and_on_takes_effect_at_once() {
         assert_eq!(h.tui.settings.info().animations, Some(false));
         h.app.render();
         let screen = h.app.text();
-        assert!(screen.contains("⋯ npm test"), "{layout}:\n{screen}");
-        assert!(screen.contains("⋯ Explore Subagent — Survey the views"), "{layout}:\n{screen}");
-        assert!(!moving(&screen), "{layout}: a spinner frame shows:\n{screen}");
+        assert_still_tools(&screen, layout);
         settle(&h);
         assert_eq!(frames(&h, Duration::from_secs(3)), 0, "{layout}: frames after turning animations off");
 

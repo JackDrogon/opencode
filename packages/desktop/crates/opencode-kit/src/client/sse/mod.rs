@@ -355,7 +355,8 @@ fn prepare_tool_progress(
 ) -> Option<Incoming> {
     let wants_meta = filter.is_none_or(SseStreamFilter::wants_tool_progress_meta);
     let watched = filter.is_none_or(|f| f.is_watched(&tp.session_id));
-    if !watched && !wants_meta {
+    let title = crate::model::progress_title(tp.raw_metadata);
+    if !watched && !wants_meta && title.is_none() {
         return None;
     }
     let clean = crate::json::sanitize_str(tp.raw_metadata);
@@ -368,7 +369,7 @@ fn prepare_tool_progress(
             let known = watched
                 .then(|| tool_names.get(&tp.session_id, &tp.assistant_message_id, &tp.id))
                 .flatten();
-            let keep_raw = wants_meta || !watched || !is_obj || known.is_none();
+            let keep_raw = wants_meta || (watched && (!is_obj || known.is_none()));
             let raw_metadata: Option<Arc<str>> = keep_raw.then(|| Arc::from(clean.as_ref()));
             let prepared = (watched && is_obj).then(|| {
                 Arc::new(PreparedToolProgress::build_shared(known, &clean, raw_metadata.as_ref()))
@@ -379,6 +380,7 @@ fn prepare_tool_progress(
         session_id: tp.session_id.into_owned(),
         assistant_message_id: tp.assistant_message_id.into_owned(),
         id: tp.id.into_owned(),
+        title,
         location: tp.location.map(owned_location),
         raw_metadata,
         prepared,

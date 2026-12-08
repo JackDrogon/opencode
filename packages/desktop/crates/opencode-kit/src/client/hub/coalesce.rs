@@ -137,6 +137,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
             session_id: psid,
             assistant_message_id: pmid,
             id: pid,
+            title: ptitle,
             location: ploc,
             raw_metadata: pmeta,
             prepared: pprep,
@@ -145,6 +146,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
             session_id: nsid,
             assistant_message_id: nmid,
             id: nid,
+            title: ntitle,
             location: nloc,
             raw_metadata: nmeta,
             prepared: nprep,
@@ -160,6 +162,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
         {
             *pmeta = nmeta.clone();
             *pprep = nprep.clone();
+            ptitle.clone_from(ntitle);
             *ploc = nloc.clone();
             return true;
         }

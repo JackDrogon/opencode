@@ -139,7 +139,7 @@ struct Files {
 struct StoreMail;
 
 #[derive(Clone)]
-struct StatusChanged(events::State);
+pub(crate) struct StatusChanged(pub(crate) events::State);
 
 impl Tui {
     /// `useRichMedia`: the `rich_media` feature flag, resolved from this TUI's config, channel and `OPENCODE_FLAGS`.

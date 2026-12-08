@@ -43,6 +43,9 @@ impl Live {
             for (_, text) in &log.list {
                 total = total.saturating_add(text.capacity());
             }
+            if let Some(progress) = &log.progress {
+                total = total.saturating_add(size_of::<super::progress::Log>() + progress.heap_bytes());
+            }
         }
         for key in self.began.keys() {
             total = total.saturating_add(pair_bytes(key));

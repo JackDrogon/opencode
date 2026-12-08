@@ -178,6 +178,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     match m {
         Incoming::Reconnected => {
             tx.animated();
+            crate::agent_rows::reset_live_progress(s);
             if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
                 server.invalidate_inflight_gets();
             }

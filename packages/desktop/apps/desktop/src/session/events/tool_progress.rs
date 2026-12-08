@@ -521,6 +521,7 @@ impl App {
         session_id: String,
         assistant_message_id: String,
         id: String,
+        title: Option<Box<str>>,
         location: Option<EventLocation>,
         raw_metadata: Option<Arc<str>>,
         mut prepared: Option<Arc<PreparedToolProgress>>,
@@ -564,6 +565,11 @@ impl App {
             child_summary,
             ..Done::default()
         };
+        let header = Arc::new(serde_json::json!({
+            "assistantMessageID": assistant_message_id,
+            "id": id,
+            "metadata": { "title": title },
+        }));
         let raw_progress = match (keep_meta, raw_metadata) {
             (true, Some(raw_metadata)) => Some(Box::new(RawToolProgress {
                 assistant_message_id,
@@ -583,7 +589,7 @@ impl App {
             ty: Cow::Borrowed("session.tool.progress"),
             session_id: session_id.into_boxed_str(),
             hub_at: None,
-            data: null_event_data(),
+            data: header,
             raw_progress,
             prepared_tool: None,
             raw_delta: None,
@@ -681,6 +687,11 @@ pub(super) fn strip_tool_progress_metadata(data: &mut Value, keep_meta: bool) {
         && let Some(old_meta) = map.remove("metadata")
         && !old_meta.is_null()
     {
+        let meta = serde_json::json!({
+            "title": old_meta["title"].as_str(),
+            "label": old_meta["label"].as_str(),
+        });
+        map.insert("metadata".to_owned(), meta);
         opencode_ui::drop_off_ui(old_meta);
     }
 }

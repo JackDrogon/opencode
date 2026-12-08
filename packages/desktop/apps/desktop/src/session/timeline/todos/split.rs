@@ -495,6 +495,8 @@ pub(crate) mod extras {
 
     const MAX_AGENT_NOTES: usize = 512;
 
+    const RESET_LIVE_PROGRESS_TY: &str = "__reset_live_progress";
+
     struct AgentNote {
         server: ServerKey,
         origin: ServerOrigin,
@@ -561,6 +563,10 @@ pub(crate) mod extras {
         }
         let run = |app: &mut App| {
             if !note.origin.matches_active(app) {
+                return false;
+            }
+            if note.ty == RESET_LIVE_PROGRESS_TY {
+                (m.ar_reset_live_progress)(app);
                 return false;
             }
             let prev = *app.now_ms;
@@ -649,7 +655,7 @@ pub(crate) mod extras {
                 .extras
                 .agent_notes
                 .iter()
-                .position(|n| n.ty != "session.execution.started")
+                .position(|n| !matches!(n.ty, "session.execution.started" | RESET_LIVE_PROGRESS_TY))
                 .unwrap_or(0);
             let _dropped = st.extras.agent_notes.remove(drop_idx);
         }
@@ -662,6 +668,45 @@ pub(crate) mod extras {
             sid: sid.to_owned(),
         });
         lazy::maybe_schedule_background_load(s);
+    }
+
+    pub(crate) fn reset_live_progress_unloaded(s: &mut App) {
+        let has_notes = s
+            .kernel
+            .slots
+            .try_untracked(&SESSION_OVERLAYS_SPLIT)
+            .is_some_and(|st| !lazy::is_slot_stale(st) && !st.extras.agent_notes.is_empty());
+        if !has_notes {
+            return;
+        }
+        let server = s.checkout.active_untracked().clone();
+        let origin = ServerOrigin::capture_active(s);
+        let now_ms = *s.now_ms;
+        let Some(st) = s.kernel.slots.try_get_mut_untracked(&SESSION_OVERLAYS_SPLIT) else {
+            return;
+        };
+        if st.extras.agent_notes.back().is_some_and(|n| {
+            n.ty == RESET_LIVE_PROGRESS_TY && n.server == server
+        }) {
+            return;
+        }
+        if st.extras.agent_notes.len() >= MAX_AGENT_NOTES {
+            let drop_idx = st
+                .extras
+                .agent_notes
+                .iter()
+                .position(|n| !matches!(n.ty, "session.execution.started" | RESET_LIVE_PROGRESS_TY))
+                .unwrap_or(0);
+            let _dropped = st.extras.agent_notes.remove(drop_idx);
+        }
+        st.extras.agent_notes.push_back(AgentNote {
+            server,
+            origin,
+            now_ms,
+            ty: RESET_LIVE_PROGRESS_TY,
+            data: Value::Null,
+            sid: String::new(),
+        });
     }
 
     pub(crate) fn forget_agent_notes(s: &mut App, child: &str) {

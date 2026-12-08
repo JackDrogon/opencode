@@ -176,7 +176,17 @@ fn cap_called(called: &mut std::collections::HashMap<(String, String), i64>) {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn note_agent_unloaded(s: &mut App, ty: &str, data: &Value, sid: &str) -> bool {
     let event_ty = match ty {
+        "session.tool.input.started" => "session.tool.input.started",
         "session.tool.called" => "session.tool.called",
+        "session.tool.progress" => "session.tool.progress",
+        "session.tool.success" => "session.tool.success",
+        "session.tool.failed" => "session.tool.failed",
+        "session.retry.scheduled" => "session.retry.scheduled",
+        "session.step.started" => "session.step.started",
+        "session.step.ended" => "session.step.ended",
+        "session.step.failed" => "session.step.failed",
+        "session.revert.committed" => "session.revert.committed",
+        "session.revert.cleared" => "session.revert.cleared",
         "session.reasoning.started" => "session.reasoning.started",
         "session.execution.started" => "session.execution.started",
         "session.execution.succeeded" => "session.execution.succeeded",
@@ -208,13 +218,82 @@ fn note_agent_unloaded(s: &mut App, ty: &str, data: &Value, sid: &str) -> bool {
     if sid.is_empty() || s.session_untracked(sid).is_some_and(|i| i.parent.is_none()) {
         return false;
     }
-    let payload = if matches!(event_ty, "session.tool.called" | "session.execution.failed") {
-        data.clone()
-    } else {
-        Value::Null
-    };
+    let payload = compact_note_payload(event_ty, data);
     split::extras::queue_agent_note(s, event_ty, payload, sid);
     false
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn compact_note_payload(ty: &'static str, data: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    match ty {
+        "session.tool.input.started" => {
+            copy_str(&mut map, data, "assistantMessageID");
+            copy_str(&mut map, data, "id");
+            copy_str(&mut map, data, "name");
+        }
+        "session.tool.called" => {
+            copy_str(&mut map, data, "assistantMessageID");
+            copy_str(&mut map, data, "id");
+            copy_str(&mut map, data, "name");
+            if let Some(input) = data.get("input").filter(|v| v.is_object()) {
+                let mut compact = serde_json::Map::new();
+                for k in ["description", "command", "filePath", "path", "pattern", "url", "name"] {
+                    copy_str(&mut compact, input, k);
+                }
+                if !compact.is_empty() {
+                    map.insert("input".to_owned(), Value::Object(compact));
+                }
+            }
+        }
+        "session.tool.progress" => {
+            copy_str(&mut map, data, "assistantMessageID");
+            copy_str(&mut map, data, "id");
+            if let Some(meta) = data.get("metadata").filter(|v| v.is_object()) {
+                let mut compact = serde_json::Map::new();
+                copy_str(&mut compact, meta, "title");
+                copy_str(&mut compact, meta, "label");
+                if !compact.is_empty() {
+                    map.insert("metadata".to_owned(), Value::Object(compact));
+                }
+            }
+        }
+        "session.tool.success" | "session.tool.failed" => {
+            copy_str(&mut map, data, "assistantMessageID");
+            copy_str(&mut map, data, "id");
+        }
+        "session.retry.scheduled" => {
+            if let Some(attempt) = data.get("attempt").filter(|v| v.is_number()) {
+                map.insert("attempt".to_owned(), attempt.clone());
+            }
+            if let Some(at) = data.get("at").filter(|v| v.is_number()) {
+                map.insert("at".to_owned(), at.clone());
+            }
+            if let Some(msg) = data["error"]["message"].as_str() {
+                let mut err = serde_json::Map::new();
+                err.insert("message".to_owned(), Value::String(msg.to_owned()));
+                map.insert("error".to_owned(), Value::Object(err));
+            }
+        }
+        "session.execution.failed" => {
+            if let Some(msg) = data["error"]["message"].as_str() {
+                let mut err = serde_json::Map::new();
+                err.insert("message".to_owned(), Value::String(msg.to_owned()));
+                map.insert("error".to_owned(), Value::Object(err));
+            } else if let Some(msg) = data["error"].as_str() {
+                map.insert("error".to_owned(), Value::String(msg.to_owned()));
+            }
+        }
+        _ => return Value::Null,
+    }
+    if map.is_empty() { Value::Null } else { Value::Object(map) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn copy_str(dst: &mut serde_json::Map<String, Value>, src: &Value, key: &str) {
+    if let Some(v) = src[key].as_str() {
+        dst.insert(key.to_owned(), Value::String(v.to_owned()));
+    }
 }
 
 impl App {
@@ -301,6 +380,21 @@ impl App {
                 split::extras::schedule_bg_load(self);
                 (*self.now_ms).div_euclid(1000) * 1000
             }
+        }
+    }
+}
+
+pub fn reset_live_progress(s: &mut App) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (split::eager_module().ar_reset_live_progress)(s);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if let Some(m) = split::ready_module(s) {
+            (m.ar_reset_live_progress)(s);
+        } else {
+            split::extras::reset_live_progress_unloaded(s);
         }
     }
 }

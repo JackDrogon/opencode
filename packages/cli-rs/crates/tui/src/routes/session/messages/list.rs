@@ -31,6 +31,7 @@ use opentui::widget::{ScrollCause, ScrollEdge};
 
 use super::super::find::{self, FindPart, FindPartId, FindPartKey};
 use super::super::find_view::{FindHandle, FindSnapshot};
+use super::super::subagent_progress::Progress;
 use super::super::{model_label, tools};
 use super::{assistant, background, compaction, errors, footer, reasoning, revert, shell, skill, user};
 use crate::prelude::*;
@@ -108,6 +109,7 @@ struct Inner {
     renderers: CodeBlockRenderers,
     claims: ToolClaims,
     groups: Rc<grouping::Settings>,
+    subagent_progress: Rc<Progress>,
     toggles: Toggles,
     model: RefCell<Model>,
     look: RefCell<Look>,
@@ -488,6 +490,10 @@ impl Transcript {
             renderers: crate::plugins::host::code_blocks(tui),
             claims: crate::plugins::host::tool_claims(tui),
             groups: grouping::Settings::new(&tui.settings.info()),
+            subagent_progress: Progress::new(
+                tui,
+                bind!(this.clone(), |inner, tui, changed| { inner.render(tui, |key| changed.contains(&key)) }),
+            ),
             toggles: Toggles::default(),
             model: RefCell::new(Model {
                 settings: RowSettings::read(&tui.config(), tui.rich_media()),
@@ -572,12 +578,17 @@ impl Transcript {
             || live && !tail;
         let content = changes.has(session, Touched::CONTENT);
         let live = live && tail;
-        if !rows && (!content || self.0.patch(tui, session, changes)) && (!live || self.0.update_tail(tui, session)) {
+        let subagents = self.0.subagent_progress.affected(changes);
+        if !rows
+            && subagents.is_empty()
+            && (!content || self.0.patch(tui, session, changes))
+            && (!live || self.0.update_tail(tui, session))
+        {
             return;
         }
         let force = rows || live;
         let changed: Vec<MessageKey> = tui.data.read(|state| changes.message_keys(state, session).collect());
-        self.0.render(tui, |message| force || changed.contains(&message));
+        self.0.render(tui, |message| force || changed.contains(&message) || subagents.contains(&message));
     }
 
     /// Quiet, whose live line counts the background work in the transcript.
@@ -2334,6 +2345,7 @@ impl Inner {
             mouse: view.mouse,
             hide_thinking: view.hide_thinking,
             groups: &self.groups,
+            subagent_progress: &self.subagent_progress,
             toggles: &self.toggles,
             tps: view.tps,
             timestamps: view.timestamps,
@@ -2796,6 +2808,7 @@ pub struct Keys {
     pub background: Option<String>,
     pub redo: Option<String>,
     pub model_list: Option<String>,
+    pub subagents: Option<String>,
 }
 
 impl Keys {
@@ -2805,6 +2818,7 @@ impl Keys {
             background: tui.keymap.shortcut("session.background"),
             redo: tui.keymap.shortcut("session.redo"),
             model_list: tui.keymap.shortcut("model.list"),
+            subagents: tui.keymap.shortcut("session.child.first"),
         }
     }
 }
@@ -2990,6 +3004,7 @@ pub struct Context<'a> {
     /// `session.thinking` is `hide`.
     pub hide_thinking: bool,
     pub groups: &'a Rc<grouping::Settings>,
+    pub(crate) subagent_progress: &'a Rc<Progress>,
     pub toggles: &'a Toggles,
     pub tps: bool,
     pub(crate) timestamps: bool,

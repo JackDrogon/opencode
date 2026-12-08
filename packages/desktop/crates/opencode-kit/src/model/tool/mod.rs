@@ -10,6 +10,7 @@ mod cold_str;
 mod input;
 mod output_scan;
 pub(super) use output_scan::PlainAsciiScan;
+mod patch_scan;
 mod prepared;
 pub mod summary;
 mod tail;
@@ -49,6 +50,40 @@ pub(super) const TOOL_OUTPUT: &str = "opencode-kit.output";
 
 /// Where a composer shell command's call is marked in its `metadata`.
 pub(super) const SHELL_MESSAGE: &str = "opencode-kit.shellMessage";
+
+#[derive(Default)]
+struct ProgressTitle<'a> {
+    title: Option<Cow<'a, str>>,
+    label: Option<Cow<'a, str>>,
+}
+
+crate::json::lenient::map_visitor!('de, ProgressTitle<'de>, ProgressTitle::default(), |map| {
+    let mut result = ProgressTitle::default();
+    while let Some(key) = map.next_key::<crate::json::lenient::KeyStr<'de>>()? {
+        let field = match &*key {
+            "title" => &mut result.title,
+            "label" => &mut result.label,
+            _ => {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                continue;
+            }
+        };
+        *field = map.next_value::<crate::json::lenient::Atom<'de>>()?.into_cow();
+    }
+    Ok(result)
+});
+
+/// Scan just the one-line tool subtitle; an unopened child does not need its full metadata.
+pub(crate) fn progress_title(raw: &str) -> Option<Box<str>> {
+    if !raw.contains("\"title\"") && !raw.contains("\"label\"") && !raw.contains("\\u") {
+        return None;
+    }
+    let meta = serde_json::from_str::<ProgressTitle<'_>>(raw).ok()?;
+    [meta.title.as_deref(), meta.label.as_deref()].into_iter().flatten().find_map(|text| {
+        let line = text.lines().next()?.trim();
+        (!line.is_empty()).then(|| Box::from(&line[..line.floor_char_boundary(line.len().min(320))]))
+    })
+}
 
 pub(crate) struct ToolPayloadInner {
     pub(crate) summary: ToolSummary,
@@ -426,6 +461,10 @@ impl ToolPayload {
     #[inline]
     pub fn raw_metadata(&self) -> Cow<'_, str> {
         self.0.metadata.as_cow()
+    }
+
+    pub fn progress_title(&self) -> Option<Box<str>> {
+        progress_title(&self.raw_metadata())
     }
 
     /// Compresses settled `Plain` fields (`>= 512 B`, ratio `< 7/8`) in place when uniquely owned,

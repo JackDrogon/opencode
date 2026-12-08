@@ -1,17 +1,22 @@
 //! Subagent tool status and navigation.
 
-use opencode_api::generated::ModelInfo;
+use opencode_api::generated::{ModelInfo, SessionMessageAssistant, SessionMessageAssistantContentItem};
 use opencode_store::SessionStatus;
-use opencode_tui_ui::tool_info::{SubagentInput, titlecase};
+use opencode_tui_ui::tool_info::{SubagentInput, ToolKind, titlecase};
 
 use super::super::model_label::with_variant;
-use super::dispatch::{Inline, InlineTool, Props, Status};
+use super::dispatch::{ICON_WIDTH, Inline, InlineTool, Props, Status};
 use crate::prelude::*;
 use crate::routes::session::messages::list::Context;
+use crate::routes::session::subagent_progress::Watch;
 
 pub struct Subagent {
+    root: View,
     inline: InlineTool,
+    detail: Text,
+    hint: Hint,
     session: Rc<RefCell<Option<String>>>,
+    watch: RefCell<Option<Watch>>,
 }
 
 impl Subagent {
@@ -25,11 +30,14 @@ impl Subagent {
             let Some(tui) = tui.upgrade() else { return };
             tui.app.defer(bind!(tui, |tui, _| tui.navigate(Route::Session { id: SessionID(id) })));
         });
-        Self { inline, session }
+        let detail = Text::new(cx.app, "").margin_edge(Edge::Left, 3 + ICON_WIDTH).visible(false);
+        let hint = Hint::new(cx);
+        let root = View::new(cx.app).column().shrink(0.0).child(inline.root()).child(&detail).child(hint.root());
+        Self { root, inline, detail, hint, session, watch: RefCell::default() }
     }
 
     pub fn root(&self) -> &View {
-        self.inline.root()
+        &self.root
     }
 
     pub fn restyle(&self, _cx: &Context<'_>) {
@@ -38,27 +46,51 @@ impl Subagent {
 
     pub fn update(&self, cx: &Context<'_>, props: &Props<'_>) {
         let status = props.status();
-        let text = |key: &str| props.metadata.get(key).and_then(Value::as_str);
+        let returned = |key: &str| props.metadata.get(key).and_then(Value::as_str).filter(|id| !id.is_empty());
         let input = SubagentInput(props.input);
-        let continued = input.session_id().str();
-        let session = text("sessionID")
-            .or(text("sessionId"))
-            .or(continued.filter(|_| status != Status::Error))
-            .map(str::to_owned);
-        let continuation = continued.is_some_and(|id| !id.is_empty());
-        let running = status == Status::Running
-            || session.as_deref().is_some_and(|id| {
-                !id.is_empty() && cx.state.status(&SessionID(id.to_owned())) == SessionStatus::Running
-            });
+        let legacy = props.part.name == "task";
+        let legacy_requested = legacy.then(|| props.input.get("task_id").non_empty()).flatten();
+        let requested = legacy_requested.or(input.session_id().non_empty());
+        let confirmed = if legacy {
+            returned("sessionId").or_else(|| returned("sessionID"))
+        } else {
+            returned("sessionID").or_else(|| returned("sessionId"))
+        };
+        let target = confirmed.or(requested.filter(|_| status != Status::Error));
+        // A migrated task may replace a requested v1 child that no longer exists.
+        let continuation = match legacy_requested {
+            Some(id) => confirmed == Some(id),
+            None => requested.is_some(),
+        };
+        let child = target
+            .and_then(|id| cx.state.session(id))
+            .filter(|info| confirmed.is_some() || info.parent_id.as_ref() == Some(cx.session));
+        let child_running = child.is_some_and(|info| cx.state.status(&info.id) == SessionStatus::Running);
+        let running = status == Status::Running || child_running;
+
+        let key = cx.lookup.key(props.message);
+        let mut watch = self.watch.borrow_mut();
+        let next = target.zip(key);
+        if watch.as_ref().is_none_or(|watch| !watch.matches(next, child.is_some())) {
+            *watch = next.map(|(id, key)| cx.subagent_progress.watch(id, key, child.is_some()));
+        }
+        let detail = child.zip(watch.as_ref()).and_then(|(info, watch)| watch.detail(child_running, info.time.created));
+        let retry = detail.as_ref().is_some_and(|(_, retry)| *retry);
+        let muted = cx.theme.text.muted;
+        let error = cx.theme.text.feedback.error.base;
+        self.detail.visible(detail.is_some()).fg(if retry { error } else { muted });
+        if let Some((detail, _)) = detail {
+            self.detail.set_text(format!("↳ {detail}"));
+        }
+        self.hint
+            .update(cx, key.and_then(|key| cx.assistant(key)).is_some_and(|message| is_last(message, &props.part.id)));
+
         let description = input.description().str();
-        let agent = input.agent().str().or(input.subagent_type().str()).unwrap_or("General");
-        let title =
-            if continuation { "Continue subagent".to_owned() } else { format!("{} Subagent", titlecase(agent)) };
+        let agent = titlecase(input.agent().str().or(input.subagent_type().str()).unwrap_or("General"));
+        let prefix = if continuation { "Continue " } else { "" };
         let find = |provider: &str, model: &str| cx.tui.local.find_model(cx.models, provider, model);
         let model = model_label(input.model().str(), find).map(|model| format!(" · {model}")).unwrap_or_default();
-        let cost = session
-            .as_deref()
-            .filter(|id| !id.is_empty())
+        let cost = target
             .map(|id| cx.state.cost(id))
             .filter(|cost| cost.is_finite() && *cost > 0.0)
             .map(|cost| format!(" · {}", crate::plugins::sidebar_context::money(cost)))
@@ -73,13 +105,56 @@ impl Subagent {
             Inline::new(props, icon, "Delegating…", description.is_some_and(|description| !description.is_empty()));
         self.inline.set(Inline {
             spinner: running,
-            text: format!("{title} — {}{model}{cost}", description.unwrap_or("Subagent")),
+            color: retry.then_some(error),
+            text: format!("{prefix}{agent} Task — {}{model}{cost}", description.unwrap_or("Subagent")),
             // `running` hides the error while the child still works.
             error: inline.error.clone().filter(|_| !running),
             clickable: true,
             ..inline
         });
-        *self.session.borrow_mut() = session.filter(|id| !id.is_empty());
+        *self.session.borrow_mut() = target.map(str::to_owned);
+    }
+}
+
+pub(crate) fn is_last(message: &SessionMessageAssistant, id: &str) -> bool {
+    message
+        .content
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            SessionMessageAssistantContentItem::Tool(tool) if ToolKind::of(&tool.name) == ToolKind::Subagent => {
+                Some(&tool.id)
+            }
+            _ => None,
+        })
+        .is_some_and(|last| last == id)
+}
+
+pub(crate) struct Hint {
+    root: View,
+    text: Text,
+}
+
+impl Hint {
+    pub(crate) fn new(cx: &Context<'_>) -> Self {
+        let text = Text::new(cx.app, "");
+        let root = View::new(cx.app).padding_edge(Edge::Left, 3).child(&text).visible(false);
+        Self { root, text }
+    }
+
+    pub(crate) fn root(&self) -> &View {
+        &self.root
+    }
+
+    pub(crate) fn update(&self, cx: &Context<'_>, show: bool) {
+        let shortcut = cx.keys.subagents.as_ref().filter(|_| show);
+        self.root.visible(shortcut.is_some());
+        if let Some(shortcut) = shortcut {
+            self.text.set_text(vec![
+                Span::styled(shortcut.clone(), Style::new().fg(cx.theme.text.base)),
+                Span::styled(" view subagents", Style::new().fg(cx.theme.text.muted)),
+            ]);
+        }
     }
 }
 

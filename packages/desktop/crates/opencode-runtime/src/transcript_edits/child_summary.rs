@@ -8,8 +8,8 @@
 //!
 //! Maintaining per-message additive slot contributions (`slots: Vec<u64>`) plus a small open-step
 //! sidecar (`open_slots`) lets steady child streaming deltas (`session.text.delta` on already
-//! non-empty open text, `session.reasoning.*`, `session.step.first-token`, `session.step.streamed`,
-//! `session.retry.scheduled`) resolve in O(1) with zero child-message walks and zero parent
+//! non-empty open text, `session.reasoning.*`, `session.step.first-token`, `session.step.streamed`)
+//! resolve in O(1) with zero child-message walks and zero parent
 //! `shown_transcript_stamp` invalidation, while structural/tool/completion edits update only the
 //! affected suffix from `TranscriptEdits::summary_changed_from`.
 
@@ -84,8 +84,7 @@ impl EventPreCheck {
             | "session.reasoning.delta"
             | "session.reasoning.ended"
             | "session.step.first-token"
-            | "session.step.streamed"
-            | "session.retry.scheduled" => PreDetail::AlwaysInvariant,
+            | "session.step.streamed" => PreDetail::AlwaysInvariant,
             "session.text.started" => match find_tail_assistant(t, data) {
                 Some((msg_at, a)) => PreDetail::TextStarted { msg_at, parts_len: a.parts.len() },
                 None => PreDetail::Fallback,
@@ -346,6 +345,7 @@ fn hash_assistant_message(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     (&a.id, a.created, a.completed, a.has_error(), a.failure().is_some()).hash(&mut h);
+    a.retry().map(|r| (r.attempt, r.message.as_str())).hash(&mut h);
     for p in &a.parts {
         match p {
             Part::Tool(t) => {
@@ -354,6 +354,8 @@ fn hash_assistant_message(
                     &*t.id,
                     std::mem::discriminant(&t.status),
                     step_summary(&t.name, t.payload.summary()),
+                    (a.completed.is_none() && t.status == opencode_kit::model::ToolStatus::Running)
+                        .then(|| t.payload.progress_title()),
                 )
                     .hash(&mut h);
             }
