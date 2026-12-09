@@ -38,6 +38,18 @@ export interface Extension {
   ) => Effect.Effect<void, never, Scope.Scope>
 }
 
+/**
+ * Reads initial state after the bus subscription is registered. Matching snapshot events precede buffered live
+ * events; `accepts` lets the snapshot skip reads for event types the stream did not request.
+ */
+export interface Snapshot {
+  readonly snapshot: (
+    accepts: (type: string) => boolean,
+  ) => Effect.Effect<ReadonlyArray<OpenCodeEvent>, never, Scope.Scope>
+}
+
+type StreamExtension = Extension | Snapshot
+
 export class Service extends Context.Service<Service, Interface>()("@opencode/server/EventFeed") {}
 
 export function frame(event: OpenCodeEvent) {
@@ -49,12 +61,12 @@ export const make = Effect.fn("EventFeed.make")(function* (
   options?: {
     readonly capacity?: number
     readonly encode?: (event: OpenCodeEvent) => string
-    readonly extensions?: ReadonlyArray<Extension>
+    readonly extensions?: ReadonlyArray<StreamExtension>
   },
 ) {
   const capacity = options?.capacity ?? SubscriberCapacity
   const render = options?.encode ?? frame
-  const subscribers = new Map<Queue.Queue<string, Error>, ReadonlySet<string> | undefined>()
+  const subscribers = new Map<Queue.Queue<string, Error>, (type: string) => boolean>()
 
   const fail = (error: Error) =>
     Effect.sync(() => {
@@ -72,8 +84,8 @@ export const make = Effect.fn("EventFeed.make")(function* (
   const publish = Effect.fnUntraced(function* (event: Event.Payload) {
     if (!isOpenCodeEvent(event)) return
     let encoded: string | undefined
-    for (const [subscriber, types] of subscribers) {
-      if (types && !types.has(event.type)) continue
+    for (const [subscriber, accepts] of subscribers) {
+      if (!accepts(event.type)) continue
       encoded ??= yield* Effect.try({
         try: () => render(event),
         catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
@@ -97,35 +109,48 @@ export const make = Effect.fn("EventFeed.make")(function* (
   return Service.of({
     subscribe: (types) =>
       Effect.gen(function* () {
+        const filter = types?.length ? new Set(types) : undefined
+        const accepts = (type: string) => filter?.has(type) ?? true
         const queue = yield* Effect.acquireRelease(
           Queue.dropping<string, Error>(capacity).pipe(
-            Effect.tap((queue) =>
-              Effect.sync(() => subscribers.set(queue, types?.length ? new Set(types) : undefined)),
-            ),
+            Effect.tap((queue) => Effect.sync(() => subscribers.set(queue, accepts))),
           ),
           (queue) =>
             Effect.sync(() => subscribers.delete(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
         )
         const id = crypto.randomUUID()
+        const replay: string[] = []
         // An extension never fails the stream: an event it cannot encode is dropped, and a failed `open` only loses
         // that extension's events for this stream.
-        const send = (event: OpenCodeEvent) =>
+        const send = (enqueue: (encoded: string) => void) => (event: OpenCodeEvent) =>
           Effect.suspend(() => {
             if (!subscribers.has(queue)) return Effect.void
             return Effect.try(() => render(event)).pipe(
-              Effect.flatMap((encoded) => Effect.sync(() => offer(queue, encoded))),
+              Effect.flatMap((encoded) => Effect.sync(() => enqueue(encoded))),
               Effect.catchCause((cause) =>
                 Effect.logError("Failed to encode extension event", { type: event.type, cause }),
               ),
             )
           })
+        const sendLive = send((encoded) => offer(queue, encoded))
+        const sendReplay = send((encoded) => void replay.push(encoded))
         const scope = yield* Scope.Scope
         yield* Effect.forEach(
           options?.extensions ?? [],
           (extension) =>
             Effect.gen(function* () {
               const child = yield* Scope.fork(scope)
-              yield* extension.open(id, send).pipe(
+              const open =
+                "open" in extension
+                  ? extension.open(id, sendLive)
+                  : extension.snapshot(accepts).pipe(
+                      Effect.flatMap((events) =>
+                        Effect.forEach(events, (event) => (accepts(event.type) ? sendReplay(event) : Effect.void), {
+                          discard: true,
+                        }),
+                      ),
+                    )
+              yield* open.pipe(
                 Scope.provide(child),
                 Effect.catchCause((cause) =>
                   Effect.logError("Event stream extension failed", { cause }).pipe(
@@ -136,16 +161,18 @@ export const make = Effect.fn("EventFeed.make")(function* (
             }),
           { discard: true },
         )
-        return { id, events: Stream.fromQueue(queue) }
+        // Keep the queue registered during the snapshot so new asks cannot be lost. Replay first so a buffered
+        // reply can clear a request that was still pending when the snapshot read it.
+        return { id, events: Stream.fromIterable(replay).pipe(Stream.concat(Stream.fromQueue(queue))) }
       }),
   })
 })
 
-export const layer = <R>(...extensions: ReadonlyArray<Effect.Effect<Extension, never, R>>) =>
+export const layer = <R>(extensions: Effect.Effect<ReadonlyArray<StreamExtension>, never, R>) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
-      return yield* make(bus.listen, { extensions: yield* Effect.all(extensions) })
+      return yield* make(bus.listen, { extensions: yield* extensions })
     }),
   )

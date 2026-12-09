@@ -31,7 +31,6 @@ test("a newer root permission does not replace the shown subagent permission", a
     resources: ["echo ROOT_SECOND"],
   } satisfies PermissionRequest
   const replies: string[] = []
-  const childSynced = Promise.withResolvers<void>()
   await using setup = await createAppFixture({
     width: 100,
     height: 30,
@@ -44,10 +43,6 @@ test("a newer root permission does not replace the shown subagent permission", a
       if (url.pathname === `/api/session/${child.id}`) return json({ data: child })
       if (url.pathname.endsWith("/message")) return json({ data: [], cursor: {} })
       if (url.pathname.endsWith("/inbox")) return json({ data: [] })
-      if (url.pathname === `/api/session/${child.id}/permission`) {
-        childSynced.resolve()
-        return json({ data: [] })
-      }
       const reply = url.pathname.match(/^\/api\/session\/[^/]+\/permission\/([^/]+)\/reply$/)
       if (reply) {
         replies.push(reply[1]!)
@@ -56,8 +51,8 @@ test("a newer root permission does not replace the shown subagent permission", a
     },
   })
   await setup.ready
-  await childSynced.promise
 
+  // The child's request shows once the children list has placed the child in the root's family.
   setup.events.emit({ id: "evt_child", created: 1, type: "permission.asked", data: childRequest })
   await setup.waitForFrame((frame) => frame.includes("echo CHILD_FIRST"))
   setup.events.emit({ id: "evt_root", created: 2, type: "permission.asked", data: rootRequest })

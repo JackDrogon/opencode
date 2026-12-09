@@ -1,9 +1,13 @@
 # O93: what waits for an answer is read by location
 
-**TypeScript.** The session view reads `GET /api/session/:id/permission` and `GET /api/session/:id/form` for the session
-and every descendant it knows (`packages/tui/src/routes/session/index.tsx`), again after each reconnect, and the tabs do
-for each tab. A parent with 700 finished subagents costs 1,400 requests. The view knows a descendant from the list of
-direct children and from `session.created`, so a request of a deeper subagent that started before the client does not show.
+**TypeScript.** The client reads no permission or form list for a session view. Each event stream starts with what the
+server's loaded instances hold pending, sent as `permission.asked` and `form.created` right after `server.connected`
+(`packages/server/src/pending-interactions.ts`); on `server.connected` the store drops the requests and forms it held and
+then keeps what the stream sends (`packages/client/src/solid/data.ts`). After `server.connected` it reads the info of
+running sessions it lacks, but not of their ancestors. A session's root resolves through loaded parents to the first
+parent that is not loaded, so a request joins its real root's family unless a session strictly between the asking one and
+the root is missing. An asking session whose info is not loaded resolves to its own ID; sessions are grouped when their
+resolved root IDs match.
 
 **Rust.** The server holds permission requests and forms in memory by location, so the store reads
 `GET /api/permission/request` and `GET /api/form` once per location of the family and keeps the answers by location
@@ -12,8 +16,10 @@ connection, for what was asked between a read and the first event stream.
 
 - A request whose session or an ancestor is not loaded reads that session's info, one ancestor at a time, until it joins
   its family.
-- TS finds out about a child deleted while the connection was down when its permission read fails. Rust reads the info of
-  a known child that the list of children lacks.
+- On a reconnect Rust keeps what it holds until its location reads answer; TS drops it at `server.connected` and shows
+  what the stream sends after it.
+- Rust reads the info of a known child that the list of children lacks. TS reads no per-child list, so none tells it of a
+  child deleted while the connection was down.
 
 **Reason.** The number of requests follows the locations, not the subagents, and no waiting request is missed.
 Property test: `store/tests/all/asks.rs`.

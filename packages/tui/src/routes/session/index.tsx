@@ -222,15 +222,15 @@ export function Session(props: {
     epilogue.session({ title, sessionID: session()?.id })
   })
   onCleanup(() => epilogue.session())
-  const descendantSessionIDs = createMemo(() => {
-    if (session()?.parentID) return []
-    return data.session.family(route.sessionID).filter((id) => id !== route.sessionID)
-  })
-  const permissions = createMemo(() => {
-    return [route.sessionID, ...descendantSessionIDs()].flatMap(
-      (sessionID) => data.session.permission.list(sessionID) ?? [],
-    )
-  })
+  function requestOwners(sessions: () => string[]) {
+    const sessionID = route.sessionID
+    if (session()?.parentID) return [sessionID]
+    return [sessionID, ...sessions().filter((id) => id !== sessionID && data.session.root(id) === sessionID)]
+  }
+
+  const permissions = createMemo(() =>
+    requestOwners(data.session.permission.sessions).flatMap((sessionID) => data.session.permission.list(sessionID) ?? []),
+  )
   const promptedPermissions = createMemo(() =>
     local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
   )
@@ -242,7 +242,7 @@ export function Session(props: {
   const forms = createMemo(() => {
     const global = data.session.form.list("global", location()) ?? []
     if (session()?.parentID) return global
-    return [route.sessionID, ...descendantSessionIDs()]
+    return requestOwners(data.session.form.sessions)
       .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
       .concat(global)
   })
@@ -372,25 +372,12 @@ export function Session(props: {
     ),
   )
 
-  createEffect(
-    on([descendantSessionIDs, () => client.connection.status()], ([sessionIDs, status]) => {
-      if (status !== "connected") return
-      void Promise.allSettled(
-        sessionIDs.flatMap((sessionID) => [data.session.permission.sync(sessionID), data.session.form.sync(sessionID)]),
-      )
-    }),
-  )
-
   createEffect(() => {
     if (client.connection.status() !== "connected") return
     setSynced(false)
     const sessionID = route.sessionID
     void (async () => {
-      await Promise.all([
-        data.session.sync(sessionID, { children: true }),
-        data.session.permission.sync(sessionID).catch(() => undefined),
-        data.session.form.sync(sessionID).catch(() => undefined),
-      ])
+      await data.session.sync(sessionID, { children: true })
       const info = data.session.get(sessionID)
       if (!info) {
         toast.show({

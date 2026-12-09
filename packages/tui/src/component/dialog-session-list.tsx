@@ -197,9 +197,7 @@ export function DialogSessionList() {
         gutter: sessionStatusGutter(
           theme,
           attention,
-          !attention &&
-            (data.session.status(session.id) === "running" ||
-              data.session.family(session.id).some((id) => data.session.status(id) === "running")),
+          !attention && sessionTabs.running(session.id),
           slot === undefined ? undefined : () => <text fg={theme.hue.accent[200]}>{slot}</text>,
         ),
       }

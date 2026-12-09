@@ -199,18 +199,36 @@ const layer = Layer.effect(
     const parents = new Map<string, Tool.CallID>()
     let closed = false
 
+    // The only way an announced request leaves `pending`. It leaves before its `Replied` event is published, since
+    // event streams replay `list()` after registering for live events and would replay an answered request still
+    // listed; it comes back if publishing fails; and an entry only ever removes itself, never a later request that
+    // reused its ID.
+    const announce = (item: Pending, reply: ReplyInput["reply"]) =>
+      Effect.suspend(() => {
+        if (pending.get(item.request.id) !== item) return Effect.void
+        pending.delete(item.request.id)
+        return bus
+          .publish(Permission.Event.Replied, { sessionID: item.request.sessionID, requestID: item.request.id, reply })
+          .pipe(Effect.onError(() => Effect.sync(() => void pending.set(item.request.id, item))))
+      })
+
+    // Cleared first, for the reason given at `announce`, and every waiter is settled before any rejection is
+    // published, so one failed publish cannot strand the rest.
     const close = Effect.gen(function* () {
       closed = true
-      yield* Effect.forEach(Array.from(pending.values()), (item) =>
-        bus
-          .publish(Permission.Event.Replied, {
+      const items = Array.from(pending.values())
+      pending.clear()
+      yield* Effect.forEach(items, (item) => Deferred.fail(item.deferred, new DeclinedError()), { discard: true })
+      yield* Effect.forEach(
+        items,
+        (item) =>
+          bus.publish(Permission.Event.Replied, {
             sessionID: item.request.sessionID,
             requestID: item.request.id,
             reply: "reject",
-          })
-          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new DeclinedError()))),
+          }),
+        { discard: true },
       )
-      pending.clear()
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
@@ -367,11 +385,9 @@ const layer = Layer.effect(
               // WITH feedback (CorrectedError) intentionally stays typed so the leaf can turn
               // it into ToolFailure and the model continues.
               Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  pending.delete(item.request.id)
-                }),
-              ),
+              // A waiter that stops before an answer (an interrupted run) withdraws its request, so clients that
+              // were shown it see it settle; an answered request is already gone and this does nothing.
+              Effect.ensuring(announce(item, "reject")),
             )
           }),
         )
@@ -394,36 +410,7 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* bus.publish(Permission.Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            reply: input.reply,
-          })
-
-          if (input.reply === "reject") {
-            yield* Deferred.fail(
-              existing.deferred,
-              input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-            )
-            pending.delete(input.requestID)
-            for (const [id, item] of pending) {
-              if (item.request.sessionID !== existing.request.sessionID) continue
-              if (item.request.source?.messageID !== existing.request.source?.messageID) continue
-              yield* bus.publish(Permission.Event.Replied, {
-                sessionID: item.request.sessionID,
-                requestID: item.request.id,
-                reply: "reject",
-              })
-              // Feedback applies to the whole batch, so parallel asks don't end the step.
-              yield* Deferred.fail(
-                item.deferred,
-                input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-              )
-              pending.delete(id)
-            }
-            return
-          }
-
+          // Saved first: if saving fails, the request is still pending and can be answered again.
           if (input.reply === "always" && existing.request.save?.length) {
             yield* saved.add({
               projectID: location.project.id,
@@ -431,23 +418,37 @@ const layer = Layer.effect(
               resources: existing.request.save,
             })
           }
+          yield* announce(existing, input.reply)
+
+          if (input.reply === "reject") {
+            yield* Deferred.fail(
+              existing.deferred,
+              input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
+            )
+            for (const item of pending.values()) {
+              if (item.request.sessionID !== existing.request.sessionID) continue
+              if (item.request.source?.messageID !== existing.request.source?.messageID) continue
+              yield* announce(item, "reject")
+              // Feedback applies to the whole batch, so parallel asks don't end the step.
+              yield* Deferred.fail(
+                item.deferred,
+                input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
+              )
+            }
+            return
+          }
+
           yield* Deferred.succeed(existing.deferred, undefined)
-          pending.delete(input.requestID)
           if (input.reply !== "always" || !existing.request.save?.length) return
 
-          for (const [id, item] of pending) {
+          for (const item of pending.values()) {
             if (item.request.metadata?.required === true) continue
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
             if (result?.effect !== "allow") continue
-            yield* bus.publish(Permission.Event.Replied, {
-              sessionID: item.request.sessionID,
-              requestID: item.request.id,
-              reply: "always",
-            })
+            yield* announce(item, "always")
             yield* Deferred.succeed(item.deferred, undefined)
-            pending.delete(id)
           }
         }),
       ),

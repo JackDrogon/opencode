@@ -854,7 +854,9 @@ test("option arrows stay in the only visible section", async () => {
 
 test("surfaces sessions awaiting permissions or questions at the top with attention icons", async () => {
   const remote = { directory: "/tmp/opencode/remote" }
+  const reads: string[] = []
   const fixture = await renderOpen((url) => {
+    if (/^\/api\/session\/[^/]+\/(permission|form)$/.test(url.pathname)) reads.push(url.pathname)
     if (url.pathname === "/api/session/active") {
       return json({
         data: {
@@ -874,30 +876,6 @@ test("surfaces sessions awaiting permissions or questions at the top with attent
           location: remote,
           time: { created: 1, updated: 2 },
         },
-      })
-    }
-    if (url.pathname === "/api/session/ses_blocked_permission/permission") {
-      return json({
-        data: [
-          {
-            id: "per_shell",
-            sessionID: "ses_blocked_permission",
-            action: "shell",
-            resources: ["git status"],
-          },
-        ],
-      })
-    }
-    if (url.pathname === "/api/session/ses_child_question/form") {
-      return json({
-        data: [
-          {
-            id: "frm_question",
-            sessionID: "ses_child_question",
-            title: "Questions",
-            fields: [{ key: "q0", type: "string", title: "Target" }],
-          },
-        ],
       })
     }
     if (url.pathname !== "/api/session") return undefined
@@ -928,6 +906,27 @@ test("surfaces sessions awaiting permissions or questions at the top with attent
   })
 
   try {
+    fixture.emit({
+      id: "evt_open_permission",
+      created: 1,
+      type: "permission.asked",
+      location: recentSession.location,
+      data: { id: "per_shell", sessionID: "ses_blocked_permission", action: "shell", resources: ["git status"] },
+    })
+    fixture.emit({
+      id: "evt_open_form",
+      created: 2,
+      type: "form.created",
+      location: remote,
+      data: {
+        form: {
+          id: "frm_question",
+          sessionID: "ses_child_question",
+          title: "Questions",
+          fields: [{ key: "q0", type: "string", title: "Target" }],
+        },
+      },
+    })
     const frame = await fixture.app.waitForFrame(
       (value) =>
         value.includes("! Old session awaiting permission") &&
@@ -938,6 +937,7 @@ test("surfaces sessions awaiting permissions or questions at the top with attent
       frame.indexOf("! Old session awaiting permission"),
     )
     expect(frame.indexOf("! Old session awaiting permission")).toBeLessThan(frame.indexOf("Recent session 1"))
+    expect(reads).toEqual([])
 
     fixture.app.mockInput.pressEnter()
     await fixture.app.waitFor(() => fixture.route.data.type === "session")

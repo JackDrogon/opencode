@@ -48,6 +48,12 @@ type Schema = Record<string, unknown> & {
 // with its first key (`messages.ses_a`).
 const allow: { case: string; field: string; deviation: string }[] = [
   { case: "server.connected@loaded", field: "requests", deviation: "D01a-store-core.md" },
+  // TS drops what waits for an answer at `server.connected` and takes what the stream replays; the oracle replays nothing.
+  ...["permissions.ses_a", "forms.ses_a"].map((field) => ({
+    case: "server.connected@loaded",
+    field,
+    deviation: "O93-asks-by-location.md",
+  })),
   // The loaded message already holds text and reasoning part 0, so the minimal start (ordinal 0) is a replay.
   { case: "session.text.started@loaded", field: "messages.ses_a", deviation: "O5-text-started-replay.md" },
   { case: "session.reasoning.started@loaded", field: "messages.ses_a", deviation: "O5-text-started-replay.md" },

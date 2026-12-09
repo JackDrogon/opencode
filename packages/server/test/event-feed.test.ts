@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { Permission } from "@opencode/core/permission"
 import { Credential } from "@opencode/schema/credential"
 import { Event } from "@opencode/schema/event"
 import { IntegrationID } from "@opencode/schema/integration-id"
+import { Session } from "@opencode/schema/session"
 import { Deferred, Effect, Exit, Fiber, Option, Schema, Stream } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { EventFeed } from "../src/event-feed"
@@ -91,6 +93,54 @@ describe("EventFeed", () => {
 
       expect(Array.from(yield* Fiber.join(left))).toEqual([Credential.Event.Switched.type])
       expect(Array.from(yield* Fiber.join(right))).toEqual([Agent.Event.Updated.type, Credential.Event.Switched.type])
+    }),
+  )
+
+  it.effect("replays before a buffered reply and keeps an ask absent from the snapshot", () =>
+    Effect.gen(function* () {
+      const source = makeSource()
+      const entered = yield* Deferred.make<void>()
+      const read = yield* Deferred.make<void>()
+      const sessionID = Session.ID.create()
+      const pending: Event.Payload<typeof Permission.Event.Asked> = {
+        id: Event.ID.make("evt_snapshot"),
+        created: Date.now(),
+        type: Permission.Event.Asked.type,
+        data: { id: Permission.ID.create(), sessionID, action: "read", resources: ["pending"] },
+      }
+      const feed = yield* EventFeed.make(source.observe, {
+        encode: (event) => event.id,
+        extensions: [
+          {
+            snapshot: () =>
+              Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(read)), Effect.as([pending])),
+          },
+        ],
+      })
+      const opening = yield* feed.subscribe().pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+      // The reply is already visible to the bus while the request is still pending in the snapshot.
+      yield* source.publish({
+        id: Event.ID.make("evt_reply"),
+        created: Date.now(),
+        type: Permission.Event.Replied.type,
+        data: { requestID: pending.data.id, sessionID, reply: "once" },
+      })
+      yield* source.publish({
+        ...pending,
+        id: Event.ID.make("evt_ask"),
+        data: { ...pending.data, id: Permission.ID.create(), resources: ["new"] },
+      })
+      yield* Deferred.succeed(read, undefined)
+
+      const subscription = yield* Fiber.join(opening)
+      yield* source.publish(event("end"))
+      expect(
+        yield* subscription.events.pipe(
+          Stream.takeUntil((id) => id === "evt_end", { excludeLast: true }),
+          Stream.runCollect,
+        ),
+      ).toEqual(["evt_snapshot", "evt_reply", "evt_ask"])
     }),
   )
 

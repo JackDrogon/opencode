@@ -137,7 +137,7 @@ type Store = {
     // true root is not yet loaded). The value is a flat deduplicated list of every
     // session ID in that family, including the key itself once its info arrives.
     family: Record<string, string[]>
-    active: Record<string, DataSessionStatus>
+    active: Record<string, "running" | undefined>
     message: Record<string, SessionMessageInfo[]>
     messageCursor: Record<string, string | undefined>
     messageLoading: Record<string, boolean>
@@ -145,10 +145,12 @@ type Store = {
     // Only these keep their older pages when the newest page is read again. A transcript that events alone built
     // has no cursor to the messages before it.
     messageAnchored: Record<string, true | undefined>
-    pending: Record<string, SessionInboxInfo[]>
-    permission: Record<string, PermissionRequest[]>
+    pending: Record<string, SessionInboxInfo[] | undefined>
+    // Sessions whose pending list holds work, not only parked synthetic context; written with `pending`.
+    working: Record<string, true | undefined>
+    permission: Record<string, PermissionRequest[] | undefined>
     // Pending forms keyed by owner: a session ID or the temporary "global" elicitation sentinel.
-    form: Record<string, FormWithLocation[]>
+    form: Record<string, FormWithLocation[] | undefined>
   }
   project: {
     info: Record<string, Project>
@@ -415,6 +417,7 @@ export function createData(config: CreateDataInput) {
       messageLoading: {},
       messageAnchored: {},
       pending: {},
+      working: {},
       permission: {},
       form: {},
     },
@@ -439,38 +442,52 @@ export function createData(config: CreateDataInput) {
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
   const sync = createSync()
-  let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
+  let activeUpdates: Map<string, "running" | undefined> | undefined
   // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
   // once settled.
   const jobUpdates = new Map<string, Map<string, JobInfo | undefined>>()
   const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
-    activeUpdates?.set(sessionID, status)
-    setStore("session", "active", sessionID, status)
+    const active = status === "running" ? status : undefined
+    activeUpdates?.set(sessionID, active)
+    setStore("session", "active", sessionID, active)
+  }
+
+  // The keys themselves are the index of sessions with pending work or requests.
+  function setPending(sessionID: string, items: SessionInboxInfo[], mode?: "reconcile") {
+    batch(() => {
+      setStore(
+        "session",
+        "pending",
+        sessionID,
+        items.length === 0 ? undefined : mode === "reconcile" ? reconcile(items) : items,
+      )
+      // Parked synthetic context (user shells, plan reminders) stays pending without execution; only work counts.
+      setStore("session", "working", sessionID, items.some((item) => item.type !== "synthetic") ? true : undefined)
+    })
+  }
+
+  function setPermissions(sessionID: string, requests: PermissionRequest[]) {
+    setStore("session", "permission", sessionID, requests.length === 0 ? undefined : requests)
+  }
+
+  function setForms(sessionID: string, forms: FormWithLocation[]) {
+    setStore("session", "form", sessionID, forms.length === 0 ? undefined : forms)
   }
 
   function removePending(sessionID: string, inboxID?: string) {
     if (!inboxID) return
     pendingUpdates.get(sessionID)?.set(inboxID, undefined)
-    if (store.session.pending[sessionID]?.some((item) => item.id === inboxID))
-      setStore(
-        "session",
-        "pending",
-        sessionID,
-        (store.session.pending[sessionID] ?? []).filter((item) => item.id !== inboxID),
-      )
+    const items = store.session.pending[sessionID]
+    if (!items?.some((item) => item.id === inboxID)) return
+    setPending(sessionID, items.filter((item) => item.id !== inboxID))
   }
 
   function removePermission(sessionID: string, requestID: string) {
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
-    setStore(
-      "session",
-      "permission",
-      sessionID,
-      requests.filter((request) => request.id !== requestID),
-    )
+    setPermissions(sessionID, requests.filter((request) => request.id !== requestID))
   }
 
   function removeForm(sessionID: string, formID: string, ref?: LocationRef) {
@@ -483,7 +500,7 @@ export function createData(config: CreateDataInput) {
       return !form.location || locationKey(form.location) !== location
     })
     if (next.length === forms.length) return false
-    setStore("session", "form", sessionID, next)
+    setForms(sessionID, next)
     return true
   }
 
@@ -493,9 +510,9 @@ export function createData(config: CreateDataInput) {
         if ((!isFormNotFoundError(error) && !isFormAlreadySettledError(error)) || error.id !== input.formID) throw error
       })
       .then(() => {
+        // The stream supplies any other outstanding forms; the successful reply settles this one immediately.
         if (!removeForm(input.sessionID, input.formID, ref)) return
         result.session.form.invalidate(input.sessionID, ref)
-        void result.session.form.sync(input.sessionID, ref).catch(() => undefined)
       })
   }
 
@@ -574,9 +591,7 @@ export function createData(config: CreateDataInput) {
     batch(() => {
       const pending = store.session.pending[item.sessionID] ?? []
       const at = pending.findIndex((entry) => entry.id === item.id)
-      setStore(
-        "session",
-        "pending",
+      setPending(
         item.sessionID,
         at < 0 ? [...pending, item] : pending.map((entry, index) => (index === at ? item : entry)),
       )
@@ -770,18 +785,19 @@ export function createData(config: CreateDataInput) {
     const messages = store.session.message[sessionID]?.filter((item) => outbox.has(item.id)) ?? []
     messageIndex.delete(sessionID)
     if (messages.length) messageIndex.set(sessionID, new Map(messages.map((item, index) => [item.id, index])))
-    setStore(
-      "session",
-      produce((draft) => {
-        delete draft.message[sessionID]
-        delete draft.messageCursor[sessionID]
-        delete draft.messageLoading[sessionID]
-        delete draft.messageAnchored[sessionID]
-        delete draft.pending[sessionID]
-        if (messages.length) draft.message[sessionID] = messages
-        if (pending.length) draft.pending[sessionID] = pending
-      }),
-    )
+    batch(() => {
+      setStore(
+        "session",
+        produce((draft) => {
+          delete draft.message[sessionID]
+          delete draft.messageCursor[sessionID]
+          delete draft.messageLoading[sessionID]
+          delete draft.messageAnchored[sessionID]
+          if (messages.length) draft.message[sessionID] = messages
+        }),
+      )
+      setPending(sessionID, pending)
+    })
   }
 
   let deletionEpoch = 0
@@ -826,31 +842,37 @@ export function createData(config: CreateDataInput) {
     sync.invalidate(`session.message:${sessionID}`)
     sync.invalidate(`session.permission:${sessionID}`)
     sync.invalidate(`session.form:${sessionID}:`)
-    setStore(
-      "session",
-      produce((draft) => {
-        delete draft.info[sessionID]
-        delete draft.active[sessionID]
-        delete draft.message[sessionID]
-        delete draft.messageCursor[sessionID]
-        delete draft.messageLoading[sessionID]
-        delete draft.messageAnchored[sessionID]
-        delete draft.pending[sessionID]
-        delete draft.permission[sessionID]
-        delete draft.form[sessionID]
-        for (const [rootID, family] of Object.entries(draft.family)) {
-          const next = family.filter((id) => id !== sessionID)
-          if (next.length === 0) delete draft.family[rootID]
-          else draft.family[rootID] = next
-        }
-      }),
-    )
+    batch(() => {
+      setStore(
+        "session",
+        produce((draft) => {
+          delete draft.info[sessionID]
+          delete draft.active[sessionID]
+          delete draft.message[sessionID]
+          delete draft.messageCursor[sessionID]
+          delete draft.messageLoading[sessionID]
+          delete draft.messageAnchored[sessionID]
+          delete draft.permission[sessionID]
+          delete draft.form[sessionID]
+          for (const [rootID, family] of Object.entries(draft.family)) {
+            const next = family.filter((id) => id !== sessionID)
+            if (next.length === 0) delete draft.family[rootID]
+            else draft.family[rootID] = next
+          }
+        }),
+      )
+      // Through the pending writer, which also keeps the `working` index.
+      setPending(sessionID, [])
+    })
   }
 
   function handleEvent(event: OpenCodeEvent) {
     switch (event.type) {
       case "server.connected": {
-        const updates = new Map<string, DataSessionStatus | undefined>()
+        // The stream replays current requests next, without those settled during the disconnect.
+        setStore("session", "permission", reconcile({}))
+        setStore("session", "form", reconcile({}))
+        const updates = new Map<string, "running" | undefined>()
         activeUpdates = updates
         refresh(() =>
           api()
@@ -858,7 +880,7 @@ export function createData(config: CreateDataInput) {
             .then((active) => {
               if (activeUpdates !== updates) return
               // Lifecycle events received during hydration supersede the snapshot.
-              const snapshot = new Map<string, DataSessionStatus>(Object.keys(active).map((id) => [id, "running"]))
+              const snapshot = new Map<string, "running">(Object.keys(active).map((id) => [id, "running"]))
               updates.forEach((status, id) => {
                 if (status === undefined) return snapshot.delete(id)
                 snapshot.set(id, status)
@@ -867,9 +889,9 @@ export function createData(config: CreateDataInput) {
               setStore("session", "active", reconcile(Object.fromEntries(snapshot)))
               // Sessions created before this connection (while disconnected, or before the client started)
               // never delivered `session.created`; without their info a running child never joins its root's family.
-              snapshot.forEach((status, id) => {
-                if (status === "running" && !store.session.info[id]) refresh(() => result.session.sync(id))
-              })
+              for (const id of snapshot.keys()) {
+                if (!store.session.info[id]) refresh(() => result.session.sync(id))
+              }
             })
             .catch(() => {
               if (activeUpdates === updates) activeUpdates = undefined
@@ -1424,9 +1446,7 @@ export function createData(config: CreateDataInput) {
         // are `msg_aut_*`) do not, in either direction, so read the inbox again to settle what is left.
         const pending = store.session.pending[event.data.sessionID] ?? []
         if (pending.length) {
-          setStore(
-            "session",
-            "pending",
+          setPending(
             event.data.sessionID,
             pending.filter((item) => item.id < event.data.to),
           )
@@ -1519,13 +1539,12 @@ export function createData(config: CreateDataInput) {
         })
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
-      case "permission.asked":
-        if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
-        setStore("session", "permission", event.data.sessionID, [
-          ...(store.session.permission[event.data.sessionID] ?? []),
-          event.data,
-        ])
+      case "permission.asked": {
+        const requests = store.session.permission[event.data.sessionID] ?? []
+        if (requests.some((request) => request.id === event.data.id)) return
+        setPermissions(event.data.sessionID, [...requests, event.data])
         return
+      }
       case "permission.replied":
         removePermission(event.data.sessionID, event.data.requestID)
         return
@@ -1593,13 +1612,13 @@ export function createData(config: CreateDataInput) {
         // it, and a read served before the location's VCS provider loaded has neither.
         refreshLocation("vcs", result.location.vcs, location)
         break
-      case "form.created":
-        if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
-        setStore("session", "form", event.data.form.sessionID, [
-          ...(store.session.form[event.data.form.sessionID] ?? []),
-          event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form,
-        ])
+      case "form.created": {
+        const form = event.data.form
+        const forms = store.session.form[form.sessionID] ?? []
+        if (forms.some((request) => request.id === form.id)) break
+        setForms(form.sessionID, [...forms, form.sessionID === "global" ? { ...form, location } : form])
         break
+      }
       case "shell.created":
         setStore("location", locationKey(location), (data) => ({
           shell: {
@@ -1850,9 +1869,7 @@ export function createData(config: CreateDataInput) {
         return store.session.active[sessionID] ?? "idle"
       },
       active() {
-        return Object.entries(store.session.active).flatMap(([sessionID, status]) =>
-          status === "running" ? [sessionID] : [],
-        )
+        return Object.keys(store.session.active)
       },
       // Inputs are the pending user and synthetic items; compactions are control items.
       input: {
@@ -1870,6 +1887,10 @@ export function createData(config: CreateDataInput) {
       pending: {
         list(sessionID: string) {
           return store.session.pending[sessionID] ?? []
+        },
+        /** Sessions with pending work: a pending item other than parked synthetic context. */
+        working() {
+          return Object.keys(store.session.working)
         },
         // An execution's idle boundary promotes every pending steer at once, so a steer only waits behind work
         // once the current execution has delivered input.
@@ -1923,7 +1944,7 @@ export function createData(config: CreateDataInput) {
               const dropped = result.session.input.list(sessionID).filter((id) => !listed.has(id))
               if (dropped.length > 0) stranded.set(sessionID, new Set([...(stranded.get(sessionID) ?? []), ...dropped]))
               batch(() => {
-                setStore("session", "pending", sessionID, reconcile(merged))
+                setPending(sessionID, merged, "reconcile")
                 merged.forEach(materializeInboxMessage)
               })
             } finally {
@@ -2332,16 +2353,14 @@ export function createData(config: CreateDataInput) {
           return store.session.permission[sessionID]
         },
         sessions() {
-          return Object.entries(store.session.permission).flatMap(([sessionID, requests]) =>
-            requests.length > 0 ? [sessionID] : [],
-          )
+          return Object.keys(store.session.permission)
         },
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
             const list = await api().permission.list({ sessionID }).catch(evictMissing)
             if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            setPermissions(sessionID, list)
           })
         },
         invalidate(sessionID: string) {
@@ -2365,9 +2384,7 @@ export function createData(config: CreateDataInput) {
           return forms?.filter((form) => form.location && locationKey(form.location) === key)
         },
         sessions() {
-          return Object.entries(store.session.form).flatMap(([sessionID, forms]) =>
-            sessionID !== "global" && forms.length > 0 ? [sessionID] : [],
-          )
+          return Object.keys(store.session.form).filter((sessionID) => sessionID !== "global")
         },
         sync(sessionID: string, ref?: LocationRef) {
           const key = `session.form:${sessionID}:${sessionID === "global" ? locationKey(ref ?? defaultLocation()) : ""}`
@@ -2380,7 +2397,7 @@ export function createData(config: CreateDataInput) {
                 directory: response.location.directory,
               }
               const locationID = locationKey(location)
-              setStore("session", "form", sessionID, [
+              setForms(sessionID, [
                 ...(store.session.form[sessionID] ?? []).filter(
                   (form) => form.location && locationKey(form.location) !== locationID,
                 ),
@@ -2391,7 +2408,7 @@ export function createData(config: CreateDataInput) {
             const started = deletionEpoch
             const list = await api().session.form.list({ sessionID }).catch(evictMissing)
             if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "form", sessionID, list)
+            setForms(sessionID, list)
           })
         },
         invalidate(sessionID: string, ref?: LocationRef) {
@@ -2534,7 +2551,6 @@ export function createData(config: CreateDataInput) {
           result.location.reference.sync(location),
           result.location.skill.sync(location),
           result.shell.sync(location),
-          result.session.form.sync("global", location),
         ])
       },
       invalidate(ref?: LocationRef) {

@@ -180,6 +180,10 @@ export function buildLocationServiceMap(
         }),
       )
       const cached = Effect.map(RcMap.keys(inner.rcMap), (keys) => Array.from(keys))
+      const cachedAt = (ref: Location.Ref) => {
+        const target = LocationServiceMap.canonical(ref)
+        return Effect.map(cached, (keys) => keys.filter((key) => Equal.equals(key.ref, target)))
+      }
       const at = (ref: Location.Ref): Key => ({ ref: LocationServiceMap.canonical(ref), instance: undefined })
       const get = (key: Key): Layer.Layer<LocationServices, Instance.Error> =>
         Layer.suspend(() => (reentrant() ? Layer.unwrap(Effect.die(reentrantError())) : inner.get(key)))
@@ -226,26 +230,27 @@ export function buildLocationServiceMap(
         contextEffect: (ref) => contextEffect(at(ref)),
         contextEffectOption: (ref) =>
           Effect.suspend(() => (reentrant() ? Effect.die(reentrantError()) : inner.contextEffectOption(at(ref)))),
-        cachedContexts: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.suspend(() =>
+        cachedContexts: (ref) =>
+          Effect.suspend(() =>
             reentrant()
               ? Effect.die(reentrantError())
-              : Effect.flatMap(cached, (keys) =>
+              : Effect.flatMap(cachedAt(ref), (keys) =>
                   Effect.forEach(
-                    keys.filter((key) => Equal.equals(key.ref, target)),
+                    keys,
                     // Isolate failures/defects per key so one broken sibling never kills a sweep or hides a healthy one.
                     (key) =>
                       inner.contextEffectOption(key).pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
                     { concurrency: "unbounded" },
                   ).pipe(Effect.map((items) => items.flatMap(Option.toArray))),
                 ),
-          )
-        },
-        invalidate: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.flatMap(cached, (keys) => evictAll(keys.filter((key) => Equal.equals(key.ref, target))))
-        },
+          ),
+        builtContexts: (ref) =>
+          Effect.flatMap(cachedAt(ref), (keys) =>
+            Effect.forEach(keys, (key) => LocationServiceMap.retainBuiltContext(inner.rcMap, key)).pipe(
+              Effect.map((items) => items.flatMap(Option.toArray)),
+            ),
+          ),
+        invalidate: (ref) => Effect.flatMap(cachedAt(ref), evictAll),
         reload: Effect.gen(function* () {
           const keys = yield* cached
           yield* evictAll(keys)

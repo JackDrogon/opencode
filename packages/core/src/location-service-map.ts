@@ -1,4 +1,4 @@
-import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
+import { Context, Effect, Exit, Layer, MutableHashMap, Option, RcMap, Scope } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -17,6 +17,10 @@ export interface Interface {
   ) => Effect.Effect<Option.Option<Context.Context<Instance.Services>>, Instance.Error, Scope.Scope>
   /** Retains every healthy instance currently cached at the Location, default and private alike, skipping failed or dying builds. */
   readonly cachedContexts: (
+    ref: Location.Ref,
+  ) => Effect.Effect<readonly Context.Context<Instance.Services>[], never, Scope.Scope>
+  /** Retains only already-built, healthy instances at the Location, default and private alike, without waiting. */
+  readonly builtContexts: (
     ref: Location.Ref,
   ) => Effect.Effect<readonly Context.Context<Instance.Services>[], never, Scope.Scope>
   /** Shuts down every instance cached at the Location, its private instances included. */
@@ -52,6 +56,29 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/ex
 }
 
 export const node = LayerNode.unbound(Service, Node.tags.values.global)
+
+export const retainBuiltContext = Effect.fnUntraced(function* <K>(
+  map: RcMap.RcMap<K, Context.Context<Instance.Services>, Instance.Error>,
+  key: K,
+) {
+  const scope = yield* Scope.Scope
+  return yield* Effect.suspend(() => {
+    const state = map.state
+    if (state._tag === "Closed") return Effect.succeedNone
+    const entry = Option.getOrUndefined(MutableHashMap.get(state.map, key))
+    if (!entry || entry.scope.state._tag === "Closed") return Effect.succeedNone
+    // RcMap completes the Deferred with the build's Exit. Pin this exact entry so a concurrent
+    // invalidation can't redirect the borrow to an in-progress replacement at the same key.
+    const result = entry.deferred.effect
+    if (!isSuccessfulExit(result)) return Effect.succeedNone
+    entry.refCount++
+    return Scope.addFinalizer(scope, entry.finalizer).pipe(Effect.as(Option.some(result.value)))
+  }).pipe(Effect.uninterruptible)
+})
+
+function isSuccessfulExit<A, E>(effect: Effect.Effect<A, E> | undefined): effect is Exit.Success<A, E> {
+  return Exit.isExit(effect) && Exit.isSuccess(effect)
+}
 
 /** Boots every replacement now and fails with the first failure only after all builds settle. */
 export const settle = Effect.fnUntraced(function* <E>(builds: readonly Effect.Effect<unknown, E, Scope.Scope>[]) {
