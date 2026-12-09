@@ -208,8 +208,9 @@ fn decode_and_resolve_match_typescript() {
         {"prompt": {"editor": true, "paste": "full", "image_preview": false, "hints": false}},
         {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "timestamps": true, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept"}},
         {"session": {"verbosity": "max"}},
-        {"tabs": {"mode": "off", "enabled": true, "scope": "global", "layout": "vertical", "indicators": "numbers"}},
+        {"tabs": {"mode": "off", "enabled": true, "scope": "global", "layout": "vertical", "indicators": "numbers", "sweep": false}},
         {"tabs": {"enabled": false}},
+        {"tabs": {"sweep": "off"}},
         {"mini": {"thinking": "hide", "tools": "show", "shell_output": "hide", "turn_summary": "show", "footer": "hide", "splash": "show", "work_spinner": "seed", "mono": true, "replay": false, "replay_limit": 10}},
         {"mini": {"work_spinner": "spin"}},
         {"mini": {"replay_limit": 0}},
@@ -248,6 +249,7 @@ fn decode_and_resolve_match_typescript() {
             ("scope", json!(r.tabs.scope.as_str())),
             ("layout", json!(r.tabs.layout.as_str())),
             ("indicators", json!(r.tabs.indicators.as_str())),
+            ("sweep", json!(r.tabs.sweep)),
         ] {
             tabs_value[key] = item;
         }

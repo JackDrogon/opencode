@@ -17,7 +17,15 @@ import { tint } from "../../src/theme/color"
 const BACKGROUND = RGBA.fromHex("#101010")
 
 async function mount(
-  props: () => { active: boolean; enabled?: boolean; glow?: boolean; onLevel?: (level: number) => void },
+  props: () => {
+    active: boolean
+    enabled?: boolean
+    sweep?: boolean
+    promptPulse?: number
+    complete?: boolean
+    glow?: boolean
+    onLevel?: (level: number) => void
+  },
 ) {
   const clock = new ManualClock()
   const app = await testRender(
@@ -25,6 +33,9 @@ async function mount(
       <TabPulse
         enabled={props().enabled}
         active={props().active}
+        sweep={props().sweep}
+        promptPulse={props().promptPulse}
+        complete={props().complete}
         glow={props().glow}
         color={RGBA.fromHex("#ffcc00")}
         backgroundColor={BACKGROUND}
@@ -37,6 +48,9 @@ async function mount(
   let frames = 0
   app.renderer.on("frame", () => frames++)
   await app.renderOnce()
+  const colors = () =>
+    app.captureSpans().lines[0]!.spans.flatMap((span) => Array(span.width).fill(span.bg.buffer.join()))
+  const rest = colors()
   return Object.assign(app, {
     clock,
     /** Advances the clock in 5 ms steps beside another animation that ticks every `other` ms, and counts frames.
@@ -51,8 +65,11 @@ async function mount(
       stop?.()
       return frames
     },
-    colors() {
-      return app.captureSpans().lines[0]!.spans.flatMap((span) => Array(span.width).fill(span.bg.buffer.join()))
+    colors,
+    /** Whether any cell shows a color other than the unpainted cell or the plain background. Compares cells rather
+     * than counting colors, since a flash without a tail lights every cell alike. */
+    lit() {
+      return colors().some((color, index) => color !== rest[index] && color !== BACKGROUND.buffer.join())
     },
   })
 }
@@ -115,6 +132,147 @@ test("a pulse stops requesting frames when the run ends", async () => {
   expect(pulse.clock.pendingTimerCount).toBe(0)
   expect(await pulse.run(1000)).toBe(0)
   expect(new Set(pulse.colors()).size).toBe(1)
+})
+
+test("without the sweep, a run flashes as it starts and as it ends but draws and reports no sweep between", async () => {
+  const [active, setActive] = createSignal(false)
+  const levels: number[] = []
+  await using pulse = await mount(() => ({ active: active(), sweep: false, onLevel: (level) => levels.push(level) }))
+
+  setActive(true)
+  await pulse.run(100)
+  expect(pulse.lit()).toBeTrue()
+  // Past the start flash, the run draws nothing.
+  await pulse.run(1900)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
+
+  // A run that ends without completing flashes too.
+  setActive(false)
+  await pulse.run(100)
+  expect(pulse.lit()).toBeTrue()
+  await pulse.run(1500)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
+  expect(levels.filter((level) => level > 0)).toEqual([])
+})
+
+test("without the sweep, a running tab still flashes for a prompt and glows", async () => {
+  const [promptPulse, setPromptPulse] = createSignal(0)
+  const [glow, setGlow] = createSignal(false)
+  await using pulse = await mount(() => ({ active: true, sweep: false, promptPulse: promptPulse(), glow: glow() }))
+  await pulse.run(1000)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
+
+  setPromptPulse(1)
+  await pulse.run(100)
+  expect(pulse.lit()).toBeTrue()
+  await pulse.run(1000)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
+
+  setGlow(true)
+  await pulse.run(1000)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeTrue()
+  setGlow(false)
+  await pulse.run(1500)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
+})
+
+// A 700 ms run ends inside its start flash, which does not restart, so the end leaves only 100 ms of flash and the
+// 500 ms completion window outlasts it.
+test.each([
+  { after: 300, plays: true },
+  { after: 650, plays: false },
+])("without the sweep, a completion $after ms after a short run ends plays: $plays", async ({ after, plays }) => {
+  const [active, setActive] = createSignal(false)
+  const [complete, setComplete] = createSignal(false)
+  await using pulse = await mount(() => ({ active: active(), sweep: false, complete: complete() }))
+  setActive(true)
+  await pulse.run(700)
+  setActive(false)
+  await pulse.run(after)
+  setComplete(true)
+  await pulse.run(100)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBe(plays)
+})
+
+test("without the sweep, an ended run leaves no fade to replay when the sweep is turned on", async () => {
+  const [active, setActive] = createSignal(false)
+  const [sweep, setSweep] = createSignal(false)
+  const [complete, setComplete] = createSignal(false)
+  await using pulse = await mount(() => ({ active: active(), sweep: sweep(), complete: complete() }))
+  setActive(true)
+  await pulse.run(700)
+  setActive(false)
+  setComplete(true)
+  // The current tab marks itself read at once, which stops the completion and lets the frames stop.
+  await pulse.run(50)
+  setComplete(false)
+  await pulse.run(4000)
+
+  setSweep(true)
+  expect(await pulse.run(500)).toBe(1)
+  expect(pulse.lit()).toBeFalse()
+})
+
+// The sweep only filters what is drawn, so a pulse keeps the same timing either way. A run that ends off the 20 fps
+// tick grid, with completions on both sides of the window's edge, ticks the same frames and, once the sweep's fade is
+// over, shows the same colors.
+test.each([0, 300, 480, 500, 520, 550, 650])(
+  "a completion %i ms after a run ends looks and ticks the same with or without the sweep",
+  async (delay) => {
+    const timeline = async (sweep: boolean) => {
+      const [active, setActive] = createSignal(false)
+      const [complete, setComplete] = createSignal(false)
+      await using pulse = await mount(() => ({ active: active(), sweep, complete: complete() }))
+      setActive(true)
+      const frames = [await pulse.run(1220)]
+      setActive(false)
+      frames.push(await pulse.run(delay))
+      setComplete(true)
+      // 900 ms after the end, the end flash (800 ms) and the sweep's fade (500 ms) are over.
+      frames.push(await pulse.run(900 - delay))
+      await pulse.renderOnce()
+      const colors = [pulse.colors()]
+      const lit = pulse.lit()
+      frames.push(await pulse.run(400))
+      await pulse.renderOnce()
+      colors.push(pulse.colors())
+      return { frames, colors, lit }
+    }
+    const swept = await timeline(true)
+    const plain = await timeline(false)
+    expect(plain.frames).toEqual(swept.frames)
+    expect(plain.colors).toEqual(swept.colors)
+    // Far from the window's edge, whether the completion plays is known; near it, only the agreement is.
+    if (delay === 0) expect(plain.lit).toBeTrue()
+    if (delay === 650) expect(plain.lit).toBeFalse()
+  },
+)
+
+test("turning the sweep on mid-run shows it, and turning it off hides it and its level at once", async () => {
+  const [sweep, setSweep] = createSignal(false)
+  const levels: number[] = []
+  await using pulse = await mount(() => ({ active: true, sweep: sweep(), onLevel: (level) => levels.push(level) }))
+  await pulse.run(1000)
+
+  setSweep(true)
+  for (let elapsed = 0; elapsed < 3000 && !(levels.at(-1)! > 0); elapsed += 50) await pulse.run(50)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeTrue()
+  expect(levels.at(-1)).toBeGreaterThan(0)
+  setSweep(false)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
+  expect(levels.at(-1)).toBe(0)
+  await pulse.run(1000)
+  await pulse.renderOnce()
+  expect(pulse.lit()).toBeFalse()
 })
 
 test("completion pulse rises quickly and fades over the remaining duration", () => {

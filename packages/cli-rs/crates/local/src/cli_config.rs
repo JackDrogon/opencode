@@ -229,7 +229,14 @@ section!(Session {
     permissions: Permissions,
     footer_cost: bool,
 });
-section!(Tabs { mode: TabsMode, enabled: bool, scope: TabsScope, layout: TabsLayout, indicators: TabsIndicators });
+section!(Tabs {
+    mode: TabsMode,
+    enabled: bool,
+    scope: TabsScope,
+    layout: TabsLayout,
+    indicators: TabsIndicators,
+    sweep: bool,
+});
 section!(Mini {
     thinking: Visibility,
     tools: Visibility,
@@ -668,6 +675,8 @@ pub struct ResolvedTabs {
     pub scope: TabsScope,
     pub layout: TabsLayout,
     pub indicators: TabsIndicators,
+    /// The running tab sweep. Resolved like TypeScript; the tab pulse does not read it (W01).
+    pub sweep: bool,
 }
 
 impl Resolved {
@@ -707,6 +716,7 @@ impl Resolved {
                 scope: tabs.scope.unwrap_or(TabsScope::Cwd),
                 layout: tabs.layout.unwrap_or(TabsLayout::Horizontal),
                 indicators: tabs.indicators.unwrap_or(TabsIndicators::Status),
+                sweep: tabs.sweep.unwrap_or(true),
             },
             info,
             herdr,

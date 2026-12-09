@@ -6,6 +6,8 @@ type TabPulseOptions = RenderableOptions<TabPulseRenderable> & {
   enabled?: boolean
   active?: boolean
   outerActive?: boolean
+  /** Draws the light sweeping a running tab. Only what is drawn and reported changes; the pulse's timing does not. */
+  sweep?: boolean
   promptPulse?: number
   outerPromptPulse?: number
   complete?: boolean
@@ -245,6 +247,7 @@ class GatedEnvelope {
 type PulseStateOptions = {
   enabled: boolean
   active: boolean
+  sweep: boolean
   promptPulse: number
   complete: boolean
   glow: boolean
@@ -253,6 +256,9 @@ type PulseStateOptions = {
 class PulseState {
   private enabled: boolean
   private active: boolean
+  // Whether the run's sweep is drawn. It only filters the output: every envelope and the completion window keep the
+  // same timing either way, so turning it off changes nothing but the sweep.
+  private sweep: boolean
   private promptPulse: number
   private complete: boolean
   private glow: boolean
@@ -270,6 +276,7 @@ class PulseState {
   constructor(options: PulseStateOptions) {
     this.enabled = options.enabled
     this.active = options.active
+    this.sweep = options.sweep
     this.promptPulse = options.promptPulse
     this.complete = options.complete
     this.glow = options.glow
@@ -294,7 +301,7 @@ class PulseState {
   }
 
   get running() {
-    return this.runEnvelope.level
+    return this.sweep ? this.runEnvelope.level : 0
   }
 
   get completion() {
@@ -352,6 +359,10 @@ class PulseState {
     }
     this.edgeFlash.start()
     return true
+  }
+
+  setSweep(value: boolean) {
+    this.sweep = value
   }
 
   setPromptPulse(value: number) {
@@ -452,11 +463,13 @@ class TabPulseRenderable extends Renderable {
     const edge = options.edge
     const outerActive = options.outerActive ?? active
     const outerGlow = options.outerGlow ?? glow
+    const sweep = options.sweep ?? true
     super(ctx, { ...options, height: 1 })
     this._enabled = enabled
     this.inner = new PulseState({
       enabled,
       active,
+      sweep,
       promptPulse: options.promptPulse ?? 0,
       complete: options.complete ?? false,
       glow,
@@ -464,6 +477,7 @@ class TabPulseRenderable extends Renderable {
     this.outer = new PulseState({
       enabled: enabled && edge !== undefined,
       active: outerActive,
+      sweep,
       promptPulse: options.outerPromptPulse ?? options.promptPulse ?? 0,
       complete: options.outerComplete ?? options.complete ?? false,
       glow: outerGlow,
@@ -512,6 +526,12 @@ class TabPulseRenderable extends Renderable {
 
   set outerActive(value: boolean) {
     if (this.outer.setActive(value)) this.changed()
+  }
+
+  set sweep(value: boolean) {
+    this.inner.setSweep(value)
+    this.outer.setSweep(value)
+    this.changed()
   }
 
   set promptPulse(value: number) {
@@ -764,6 +784,8 @@ export function TabPulse(props: {
   enabled?: boolean
   active: boolean
   outerActive?: boolean
+  /** Draws the light sweeping a running tab; defaults to true. */
+  sweep?: boolean
   promptPulse?: number
   outerPromptPulse?: number
   complete?: boolean
@@ -794,6 +816,7 @@ export function TabPulse(props: {
       enabled={props.enabled ?? true}
       active={props.active}
       outerActive={props.outerActive ?? props.active}
+      sweep={props.sweep ?? true}
       promptPulse={props.promptPulse ?? 0}
       outerPromptPulse={props.outerPromptPulse ?? props.promptPulse ?? 0}
       complete={props.complete ?? false}

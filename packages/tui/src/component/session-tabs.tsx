@@ -742,6 +742,11 @@ function VerticalSessionTabs(props: {
               const selected = () => activeID() === tab.sessionID
               const status = createMemo(() => itemStatus(tab))
               const [sweepLevel, setSweepLevel] = createSignal(0)
+              // The compact rail unmounts the pulse that reports this level but keeps the number, and a pulse that
+              // mounts later never reports a 0 it has not left. So turning the sweep off drops the level here.
+              createEffect(() => {
+                if (!config.tabs.sweep) setSweepLevel(0)
+              })
               const [closeHovered, setCloseHovered] = createSignal(false)
               const session = createMemo(() => data?.session.get(tab.sessionID))
               const numberWidth = () => Math.max(2, String(items().length).length)
@@ -970,6 +975,7 @@ function VerticalSessionTabs(props: {
                       edge="above"
                       enabled={animations()}
                       active={runs()}
+                      sweep={config.tabs.sweep}
                       outerActive={previousRuns()}
                       promptPulse={status().promptPulse}
                       outerPromptPulse={previousStatus().promptPulse}
@@ -996,6 +1002,7 @@ function VerticalSessionTabs(props: {
                         edge="below"
                         enabled={animations()}
                         active={runs()}
+                        sweep={config.tabs.sweep}
                         outerActive={false}
                         promptPulse={status().promptPulse}
                         outerPromptPulse={0}
@@ -1020,6 +1027,7 @@ function VerticalSessionTabs(props: {
                       <TabPulse
                         enabled={animations()}
                         active={runs()}
+                        sweep={config.tabs.sweep}
                         promptPulse={status().promptPulse}
                         complete={complete() && !status().attention}
                         glow={glows()}
@@ -1104,6 +1112,7 @@ function VerticalSessionTabs(props: {
                       <TabPulse
                         enabled={animations()}
                         active={runs()}
+                        sweep={config.tabs.sweep}
                         promptPulse={status().promptPulse}
                         complete={complete() && !status().attention}
                         glow={glows()}
@@ -1673,6 +1682,7 @@ function HorizontalSessionTabs(props: {
               <TabPulse
                 enabled={animations()}
                 active={status().busy && !status().attention}
+                sweep={config.tabs.sweep}
                 promptPulse={status().promptPulse}
                 complete={status().complete && !status().attention}
                 glow={glows()}
