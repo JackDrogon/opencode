@@ -219,6 +219,9 @@ export const Info = Schema.Struct({
       indicators: Schema.optional(Schema.Literals(["status", "numbers"])).annotate({
         description: "Show status icons or always show tab numbers",
       }),
+      sweep: Schema.optional(Schema.Boolean).annotate({
+        description: "Sweep a light across a tab while its session runs",
+      }),
     }),
   ).annotate({ description: "Tab strip settings" }),
   mini: Schema.optional(
@@ -303,6 +306,7 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     scope: "global" | "cwd"
     layout: "horizontal" | "vertical"
     indicators: "status" | "numbers"
+    sweep: boolean
   }
 }
 
@@ -357,6 +361,7 @@ export function resolve(
       scope: input.tabs?.scope ?? "cwd",
       layout: input.tabs?.layout ?? "horizontal",
       indicators: input.tabs?.indicators ?? "status",
+      sweep: input.tabs?.sweep ?? true,
     },
   }
 }

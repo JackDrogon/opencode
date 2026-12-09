@@ -457,6 +457,90 @@ fn a_closed_busy_tab_stops_the_pulse_ticks() {
 }
 
 #[test]
+fn tabs_sweep_only_changes_the_running_highlight() {
+    assert!(support::config(support::decode("{}")).tabs.sweep);
+    for layout in ["horizontal", "vertical"] {
+        let h = mount(120, json!({ "tabs": { "layout": layout, "sweep": false } }));
+        h.open("ses_b");
+        h.wait_for("Write the docs");
+        h.settled(&both_tabs());
+        let (title, row) = h.find("Fix the parser");
+        let row = u32::from(row);
+        let rail = h.tui.frame.rail_width(&h.tui);
+        let (width, rows) = if rail > 0 { (rail, row - 1..=row + 2) } else { (title + 14, row..=row) };
+        let light = |frame: &opentui::native::Capture| {
+            rows.clone()
+                .flat_map(|y| {
+                    (0..u32::from(width)).map(move |x| {
+                        let cell = frame.cell(x, y).unwrap();
+                        // The split edges use both colors; title and detail text use only the background for the light.
+                        let edge = rail > 0 && (y < row || y > row + 1);
+                        (cell.bg, edge.then_some(cell.fg))
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let indicator_x = u32::from(title - 2);
+        let indicator = |frame: &opentui::native::Capture| frame.cell(indicator_x, row).unwrap().clone();
+        let step = |ms| {
+            h.app.advance(Duration::from_millis(ms));
+            h.app.render()
+        };
+        let idle = light(&h.app.render());
+
+        let session = SessionID::from("ses_a");
+        h.tui.data.set_status(&session, opencode_store::SessionStatus::Running);
+        h.app.render();
+        assert!(light(&step(100)) != idle, "{layout}: no start flash without sweep");
+        let steady = step(900);
+        assert!(light(&steady) == idle, "{layout}: running sweep painted with sweep off");
+        let spin = indicator(&steady);
+        assert!(opencode_tui_ui::motion::SPINNER_FRAMES.contains(&spin.symbol.as_str()), "{layout}: no spinner");
+        let next = step(80);
+        assert_ne!(indicator(&next).symbol, spin.symbol, "{layout}: spinner did not advance");
+        assert!(light(&next) == idle, "{layout}: running sweep painted with sweep off");
+
+        let set_sweep = |enabled| {
+            settings::update(&h.tui, move |draft| {
+                // The fixture injects the initial layout without writing it to cli.json.
+                settings::set_path(draft, &["tabs", "layout"], json!(layout));
+                settings::set_path(draft, &["tabs", "sweep"], json!(enabled));
+            });
+            assert!(h.app.wait_until(WAIT, || h.tui.config().tabs.sweep == enabled));
+            assert_eq!(h.tui.frame.rail_width(&h.tui), rail);
+        };
+        set_sweep(true);
+        assert!(
+            (0..30).any(|_| {
+                let frame = step(100);
+                light(&frame) != idle && indicator(&frame).fg != spin.fg
+            }),
+            "{layout}: sweep did not light the tab and tint its indicator after enabling it"
+        );
+        set_sweep(false);
+        let plain = h.app.render();
+        assert!(light(&plain) == idle, "{layout}: sweep lingered after disabling it");
+        assert_eq!(indicator(&plain).fg, spin.fg, "{layout}: sweep tint lingered after disabling it");
+
+        // Unread state comes from the projected session info, not from the execution status.
+        let mut done = support::test_session("ses_a", "Fix the parser");
+        done["time"]["idle"] = json!(10_002);
+        done["outcome"] = json!("succeeded");
+        h.tui.data.remember(serde_json::from_value(done).unwrap());
+        h.tui.data.set_status(&session, opencode_store::SessionStatus::Idle);
+        h.app.render();
+        assert_eq!(indicator(&step(100)).symbol, "•", "{layout}: no unread indicator");
+        assert!(light(&step(1500)) != idle, "{layout}: no unread glow");
+        h.tui.data.apply(vec![serde_json::from_value::<V2Event>(json!({
+            "id": "evt_asked", "created": 10_003, "type": "permission.asked",
+            "data": { "id": "per_1", "sessionID": "ses_a", "action": "shell", "resources": ["notes.md"], "save": [] },
+        }))
+        .unwrap()]);
+        assert_eq!(indicator(&h.app.render()).symbol, "!", "{layout}: no attention indicator");
+    }
+}
+
+#[test]
 fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
     let execution = |kind: &str, seq: u64| {
         let event = json!({

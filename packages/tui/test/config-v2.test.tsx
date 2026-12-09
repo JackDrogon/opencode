@@ -40,6 +40,8 @@ test("validates the session tabs setting", () => {
   expect(() => decode({ tabs: { layout: true } })).toThrow()
   expect(() => decode({ tabs: { mode: true } })).toThrow()
   expect(decode({ tabs: { enabled: false } })).toEqual({ tabs: { enabled: false } })
+  expect(decode({ tabs: { sweep: false } })).toEqual({ tabs: { sweep: false } })
+  expect(() => decode({ tabs: { sweep: "off" } })).toThrow()
   expect(decode({ prompt: { image_preview: true } })).toEqual({ prompt: { image_preview: true } })
   expect(decode({ session: { image_preview: true } })).toEqual({ session: { image_preview: true } })
   expect(decode({ session: { tps: false } })).toEqual({ session: { tps: false } })
@@ -72,7 +74,9 @@ test("resolves nested config and keybind defaults", () => {
     scope: "cwd",
     layout: "horizontal",
     indicators: "status",
+    sweep: true,
   })
+  expect(resolve({ tabs: { sweep: false } }, { terminalSuspend: true }).tabs.sweep).toBe(false)
   expect(config.session.new_location).toBe("launch")
   expect(config.session.tps).toBe(true)
   expect(config.session.timestamps).toBe(false)

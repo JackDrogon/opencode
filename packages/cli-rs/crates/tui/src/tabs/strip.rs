@@ -479,7 +479,8 @@ impl Component for Strip {
         let Some(tui) = self.tui.upgrade() else { return };
         let theme = tui.page();
         let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
-        let numbers = matches!(tui.config().tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
+        let tabs = tui.config().tabs;
+        let numbers = matches!(tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
         let (items, new_tab) = self.items(&tui);
         let active = if new_tab { Some(NEW_TAB.to_owned()) } else { tui.tabs.current(&tui) };
         let show_plus = !new_tab;
@@ -566,8 +567,8 @@ impl Component for Strip {
                 glow_tail: pulse::GLOW_TAIL,
                 flash_tail: None,
             };
-            let sweep = pulse.level(tab_width);
-            paint_pulse(painter, left, 0, pulse::paint(pulse, &colors, None, tab_width));
+            let sweep = pulse.level(tab_width, tabs.sweep);
+            paint_pulse(painter, left, 0, pulse::paint(pulse, &colors, None, tab_width, tabs.sweep));
 
             let foreground = if hovered { theme.text.base } else { tint(theme.text.muted, theme.text.base, selection) };
             let runs = status.runs();

@@ -342,8 +342,13 @@ impl Pulse {
         [start + coast(cycles % 1.0) * (end - start), start + coast(second) * (end - start)]
     }
 
-    pub fn level(&self, width: usize) -> f64 {
-        let running = self.run.level();
+    /// Filter the output without changing run timing or the completion window.
+    fn running_level(&self, show_sweep: bool) -> f64 {
+        if show_sweep { self.run.level() } else { 0.0 }
+    }
+
+    pub fn level(&self, width: usize, show_sweep: bool) -> f64 {
+        let running = self.running_level(show_sweep);
         if running == 0.0 || width == 0 {
             return 0.0;
         }
@@ -352,16 +357,16 @@ impl Pulse {
         (level * 32.0).round() / 32.0
     }
 
-    fn visible(&self) -> bool {
+    fn visible(&self, show_sweep: bool) -> bool {
         self.glow.level() != 0.0
             || self.glow.release_progress().is_some()
-            || self.run.level() != 0.0
+            || self.running_level(show_sweep) != 0.0
             || self.completion.level() != 0.0
             || self.flash.level() != 0.0
     }
 
-    fn colors(&self, width: usize, colors: &Colors) -> Vec<Color> {
-        let running = self.run.level();
+    fn colors(&self, width: usize, colors: &Colors, show_sweep: bool) -> Vec<Color> {
+        let running = self.running_level(show_sweep);
         let completion = self.completion.level() * COMPLETION_OPACITY;
         let flash = self.flash.level() * EDGE_FLASH_OPACITY;
         let glow = self.glow.level();
@@ -429,14 +434,15 @@ pub fn paint(
     inner_colors: &Colors,
     outer: Option<(&Pulse, &Colors, bool)>,
     width: usize,
+    show_sweep: bool,
 ) -> Option<Vec<(Option<char>, Color, Color)>> {
-    let outer_visible = outer.is_some_and(|(pulse, _, _)| pulse.visible());
-    if !inner.visible() && !outer_visible {
+    let outer_visible = outer.is_some_and(|(pulse, _, _)| pulse.visible(show_sweep));
+    if !inner.visible(show_sweep) && !outer_visible {
         return None;
     }
-    let cells = inner.colors(width, inner_colors);
+    let cells = inner.colors(width, inner_colors, show_sweep);
     let Some((outer, colors, above)) = outer else { return Some(cells.into_iter().map(|bg| (None, bg, bg)).collect()) };
-    let outer = outer.colors(width, colors);
+    let outer = outer.colors(width, colors, show_sweep);
     let glyph = if above { '▄' } else { '▀' };
     Some(cells.into_iter().zip(outer).map(|(fg, bg)| (Some(glyph), fg, bg)).collect())
 }
@@ -467,8 +473,8 @@ mod tests {
         assert_eq!(mounted.flash.clock, Some(250.0), "a short turn's end rides the flash that is still running");
         let still = Pulse::mount(false, Input { glow: true, ..busy });
         assert_eq!(
-            paint(&still, &colors(), None, 10),
-            paint(&Pulse::new(false, Input { glow: true, ..busy }), &colors(), None, 10)
+            paint(&still, &colors(), None, 10, true),
+            paint(&Pulse::new(false, Input { glow: true, ..busy }), &colors(), None, 10, true)
         );
         assert!(Pulse::mount(true, Input { glow: true, ..Input::default() }).glow.animating(), "a glow ignites");
     }

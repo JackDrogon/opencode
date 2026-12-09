@@ -432,7 +432,8 @@ impl Component for Rail {
         let height = painter.height() as i32;
         let compact = self.compact(width);
         let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
-        let numbers = matches!(tui.config().tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
+        let tabs = tui.config().tabs;
+        let numbers = matches!(tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
         let background = theme.background.raised.base;
         let selected_bg = theme.background.action.primary.selected;
         let hovered_bg = theme.background.raised.high;
@@ -652,7 +653,11 @@ impl Component for Rail {
                     glow: previous_glows,
                 },
             );
-            paint_cells(painter, y - 1, pulse::paint(&inner, &lower, Some((&outer, &upper, true)), width as usize));
+            paint_cells(
+                painter,
+                y - 1,
+                pulse::paint(&inner, &lower, Some((&outer, &upper, true)), width as usize, tabs.sweep),
+            );
             if index + 1 == items.len() {
                 let below = colors(
                     tint(background, theme.text.base, 0.04),
@@ -675,7 +680,7 @@ impl Component for Rail {
                 paint_cells(
                     painter,
                     y + 2,
-                    pulse::paint(&inner, &below, Some((&outer, &quiet, false)), width as usize),
+                    pulse::paint(&inner, &below, Some((&outer, &quiet, false)), width as usize, tabs.sweep),
                 );
             }
 
@@ -693,8 +698,8 @@ impl Component for Rail {
                     pulse_bg,
                 )
             };
-            paint_cells(painter, y, pulse::paint(&title_pulse, &title_colors, None, width as usize));
-            let sweep = title_pulse.level(width as usize);
+            paint_cells(painter, y, pulse::paint(&title_pulse, &title_colors, None, width as usize, tabs.sweep));
+            let sweep = title_pulse.level(width as usize, tabs.sweep);
             let number = if sweep == 0.0 { number } else { tint(number, theme.text.base, 0.35 * sweep) };
             let (glyph, _) = glyph_text("");
             // The full rail's `TabIndicator` takes no `selected`, so a selected tab's marker fades too.
@@ -768,7 +773,7 @@ impl Component for Rail {
                 10,
                 pulse_bg,
             );
-            paint_cells(painter, y + 1, pulse::paint(&detail_pulse, &detail_colors, None, width as usize));
+            paint_cells(painter, y + 1, pulse::paint(&detail_pulse, &detail_colors, None, width as usize, tabs.sweep));
             let detail_color = tint(theme.text.muted, pulse_bg, 0.35);
             let visible: Vec<char> = take_width(&item.detail, title_width).collect();
             let fades = item.detail.width() > title_width && title_width > FADE_WIDTH;

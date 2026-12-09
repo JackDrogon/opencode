@@ -4,7 +4,7 @@ import { MouseButton } from "@opentui/core"
 import { ManualClock } from "@opentui/core/testing"
 import { expect, test } from "bun:test"
 import { batch, createSignal } from "solid-js"
-import { ConfigProvider, useConfig, type Info } from "../../src/config"
+import { ConfigProvider, resolve, useConfig, type Info } from "../../src/config"
 import {
   EMPTY_SESSION_TAB_STATUS,
   SessionTabs,
@@ -12,7 +12,7 @@ import {
   type SessionTabsStatus,
 } from "../../src/component/session-tabs"
 import { SPINNER_FRAMES } from "../../src/component/spinner-frames"
-import { SESSION_SIDEBAR_WIDTH } from "../../src/ui/layout"
+import { SESSION_SIDEBAR_WIDTH, SESSION_TABS_COMPACT_WIDTH } from "../../src/ui/layout"
 import { ClientProvider } from "../../src/context/client"
 import { DataProvider } from "../../src/context/data"
 import { LocationProvider } from "../../src/context/location"
@@ -343,3 +343,281 @@ test.each([SESSION_SIDEBAR_WIDTH, 18])(
     }
   },
 )
+
+for (const orientation of ["horizontal", "vertical"] as const) {
+  test.each([true, false])(`${orientation} running tab sweeps a light only when tabs.sweep is %p`, async (sweep) => {
+    const clock = new ManualClock()
+    const [busy, setBusy] = createSignal(false)
+    const controller = {
+      tabs: () => [
+        { sessionID: "first", title: "First session" },
+        { sessionID: "second", title: "Second session" },
+      ],
+      current: () => "second",
+      select() {},
+      close() {},
+      move() {},
+      add() {},
+      detail: () => "opencode",
+      // Both tabs run, so every pulse is driven: a tab's own rows, the separator a previous tab lights, the last edge.
+      status: () => ({ ...EMPTY_SESSION_TAB_STATUS, busy: busy() }),
+    } satisfies SessionTabsController
+
+    const app = await testRender(
+      () => (
+        <TestTuiContexts>
+          <ConfigProvider config={createTuiResolvedConfig({ tabs: { mode: "on", layout: orientation, sweep } })}>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <box width="100%" height="100%" flexDirection={orientation === "vertical" ? "row" : "column"}>
+                <SessionTabs controller={controller} orientation={orientation} animations />
+                <text>transcript</text>
+              </box>
+            </ThemeProvider>
+          </ConfigProvider>
+        </TestTuiContexts>
+      ),
+      { width: 80, height: 10, clock },
+    )
+
+    try {
+      app.renderer.pause()
+      await app.renderOnce()
+      const cells = () =>
+        app
+          .captureSpans()
+          .lines.map((line) =>
+            line.spans.flatMap((span) =>
+              Array.from(span.text, (char) => ({ char, fg: span.fg.buffer.join(), bg: span.bg.buffer.join() })),
+            ),
+          )
+      const idle = cells()
+
+      const spinner = new Set<string>()
+      const changedAt = async (time: number) => {
+        clock.setTime(time)
+        await app.renderOnce()
+        return cells().flatMap((row, y) =>
+          row.flatMap((cell, x) => {
+            if (SPINNER_FRAMES.includes(cell.char)) {
+              spinner.add(cell.char)
+              return []
+            }
+            const before = idle[y]?.[x]
+            return cell.char !== before?.char || cell.fg !== before.fg || cell.bg !== before.bg ? [`${x},${y}`] : []
+          }),
+        )
+      }
+
+      setBusy(true)
+      await app.renderOnce()
+      // A run starts with a flash whether or not the tab sweeps.
+      // Every row a pulse covers flashes: the strip's row, or the rail's two title and detail rows, the separator
+      // between the tabs and the lower edge.
+      const flashed = new Set((await changedAt(100)).map((cell) => Number(cell.split(",")[1])))
+      expect([...flashed].sort()).toEqual(orientation === "vertical" ? [1, 2, 3, 4, 5, 6] : [0])
+      // Once that flash is over, only the spinner cell may change unless the tab sweeps.
+      const changed: string[] = []
+      for (const time of [1000, 1400, 1850, 2400, 3000]) changed.push(...(await changedAt(time)))
+
+      expect(spinner.size).toBeGreaterThan(1)
+      expect(changed.length > 0).toBe(sweep)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+}
+
+// A rail separator draws two tabs at once: its glyph's lower half is the tab below, its upper half the tab above.
+test.each(["first", "second"])("without the sweep, a %s tab flashes its half of a rail edge", async (runner) => {
+  const clock = new ManualClock()
+  const [busy, setBusy] = createSignal(false)
+  const controller = {
+    tabs: () => [
+      { sessionID: "first", title: "First session" },
+      { sessionID: "second", title: "Second session" },
+    ],
+    current: () => "second",
+    select() {},
+    close() {},
+    move() {},
+    add() {},
+    detail: () => "opencode",
+    status: (sessionID: string) => ({ ...EMPTY_SESSION_TAB_STATUS, busy: sessionID === runner && busy() }),
+  } satisfies SessionTabsController
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider config={createTuiResolvedConfig({ tabs: { mode: "on", layout: "vertical", sweep: false } })}>
+          <ThemeProvider mode="dark" source={emptyThemeSource}>
+            <box width="100%" height="100%" flexDirection="row">
+              <SessionTabs controller={controller} orientation="vertical" animations />
+              <text>transcript</text>
+            </box>
+          </ThemeProvider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 80, height: 10, clock },
+  )
+
+  try {
+    app.renderer.pause()
+    await app.renderOnce()
+    const row = (y: number) => {
+      const line = app.captureSpans().lines[y]!
+      return line.spans.flatMap((span) =>
+        Array.from(span.text, (char) => ({ char, fg: span.fg.buffer.join(), bg: span.bg.buffer.join() })),
+      )
+    }
+    // Rows 3 and 6 are the edge between the tabs and the last tab's lower edge; idle, they show the rail's background.
+    const rail = row(3)[0]!.bg
+    setBusy(true)
+    await app.renderOnce()
+    clock.setTime(100)
+    await app.renderOnce()
+    // A half block paints the half its glyph draws in fg and the other half in bg.
+    const halves = (y: number) => {
+      const cells = row(y).filter((cell) => cell.char === "▄" || cell.char === "▀")
+      const lit = (upper: boolean) => cells.some((cell) => ((cell.char === "▀") === upper ? cell.fg : cell.bg) !== rail)
+      return { lower: lit(false), upper: lit(true) }
+    }
+
+    expect(halves(3)).toEqual({ lower: runner === "second", upper: runner === "first" })
+    expect(halves(6)).toEqual({ lower: false, upper: runner === "second" })
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+// A vertical rail that shows the background first tab's number. The first render and every update resolve the same
+// settings, so the setting a test changes is the only difference between its colors.
+async function mountRailNumber() {
+  const clock = new ManualClock()
+  const settings: Info = { tabs: { mode: "on", layout: "vertical", indicators: "numbers" } }
+  const options = { terminalSuspend: true, environment: {} }
+  const [busy, setBusy] = createSignal(false)
+  const [railWidth, setRailWidth] = createSignal(SESSION_SIDEBAR_WIDTH)
+  let config!: ReturnType<typeof useConfig>
+  function CaptureConfig() {
+    config = useConfig()
+    return null
+  }
+  const controller = {
+    tabs: () => [
+      { sessionID: "first", title: "First session" },
+      { sessionID: "second", title: "Second session" },
+    ],
+    current: () => "second",
+    select() {},
+    close() {},
+    move() {},
+    add() {},
+    detail: () => "opencode",
+    status: (sessionID: string) => ({ ...EMPTY_SESSION_TAB_STATUS, busy: sessionID === "first" && busy() }),
+  } satisfies SessionTabsController
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider
+          config={resolve(settings, options)}
+          options={options}
+          service={{
+            get: async () => settings,
+            update: async (update) => {
+              update(settings)
+              return settings
+            },
+          }}
+        >
+          <CaptureConfig />
+          <Keymap.Provider>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <box width="100%" height="100%" flexDirection="row">
+                <SessionTabs controller={controller} orientation="vertical" animations width={railWidth()} />
+                <text>transcript</text>
+              </box>
+            </ThemeProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 80, height: 12, clock },
+  )
+  app.renderer.pause()
+  await app.renderOnce()
+  let time = 0
+  return {
+    setBusy,
+    // Steps at the pulse's 20 fps tick.
+    async runTo(until: number) {
+      while (time < until) {
+        time = Math.min(time + 50, until)
+        clock.setTime(time)
+        await app.renderOnce()
+      }
+    },
+    async setWidth(width: number) {
+      setRailWidth(width)
+      await app.renderOnce()
+    },
+    async setSweep(sweep: boolean) {
+      await config.update((draft) => {
+        draft.tabs.sweep = sweep
+      })
+      await app.renderOnce()
+    },
+    number() {
+      const cells = app
+        .captureSpans()
+        .lines.flatMap((line) => line.spans.flatMap((span) => Array.from(span.text, (char) => ({ char, span }))))
+      return cells.find((cell) => cell.char === "1")!.span.fg.buffer.join()
+    },
+    async [Symbol.asyncDispose]() {
+      app.renderer.destroy()
+    },
+  }
+}
+
+// The compact rail shows a tab's number without the pulse that reported its sweep level.
+test("turning the sweep off after the rail collapses dims its number as turning it off before does", async () => {
+  const numberColors = async (collapseFirst: boolean) => {
+    await using rail = await mountRailNumber()
+    rail.setBusy(true)
+    // The background tab runs until its sweep has lit its number.
+    await rail.runTo(850)
+    if (!collapseFirst) await rail.setSweep(false)
+    await rail.setWidth(SESSION_TABS_COMPACT_WIDTH)
+    const collapsed = rail.number()
+    if (collapseFirst) await rail.setSweep(false)
+    return { collapsed, off: rail.number() }
+  }
+
+  const offFirst = await numberColors(false)
+  const collapseFirst = await numberColors(true)
+  // The collapsed number still shows the sweep, so turning it off there has a level to drop.
+  expect(collapseFirst.collapsed).not.toBe(offFirst.off)
+  expect(collapseFirst.off).toBe(offFirst.off)
+})
+
+// The pulse that mounts when the rail expands has reported nothing yet, so it never reports the 0 that would replace
+// the level the number kept from before the rail collapsed.
+test("a number the sweep lit before the rail collapsed is idle once the sweep is turned off and on again", async () => {
+  await using rail = await mountRailNumber()
+  const idle = rail.number()
+  rail.setBusy(true)
+  await rail.runTo(850)
+  expect(rail.number()).not.toBe(idle)
+  await rail.setWidth(SESSION_TABS_COMPACT_WIDTH)
+  await rail.setSweep(false)
+  await rail.setWidth(SESSION_SIDEBAR_WIDTH)
+  await rail.runTo(1000)
+  rail.setBusy(false)
+  // Past the run's end flash.
+  await rail.runTo(6000)
+  await rail.setSweep(true)
+  await rail.runTo(6500)
+
+  expect(rail.number()).toBe(idle)
+})
