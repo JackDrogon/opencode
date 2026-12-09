@@ -241,7 +241,6 @@ export function Session(props: {
   createEffect(() => {
     if (!embedded()) currentLocation.set(location())
   })
-
   if (!embedded()) {
     createEffect(() => {
       const title = Locale.truncate(session()?.title ?? "", 50)
@@ -251,20 +250,22 @@ export function Session(props: {
   }
   // A /btw side thread's main session, which the thread returns to.
   const mainSessionID = createMemo(() => data.session.sideParent(currentSessionID()))
-  const descendantSessionIDs = createMemo(() => {
-    if (session()?.parentID) return []
-    const own = data.session.family(currentSessionID()).filter((id) => id !== currentSessionID())
+  function requestOwners(sessions: () => string[]) {
+    const sessionID = currentSessionID()
+    if (session()?.parentID) return [sessionID]
+    const active = sessions()
+    const own = [sessionID, ...active.filter((id) => id !== sessionID && data.session.root(id) === sessionID)]
     const main = mainSessionID()
     // When docked, the main session is visible beside this pane and shows its own prompts.
     if (!main || docked()) return own
     // When fullscreen or routed directly, surface the main session's prompts so they can be answered in place.
-    return [...own, main, ...data.session.family(main).filter((id) => id !== main)]
-  })
-  const permissions = createMemo(() => {
-    return [currentSessionID(), ...descendantSessionIDs()].flatMap(
-      (sessionID) => data.session.permission.list(sessionID) ?? [],
-    )
-  })
+    const mainRoot = data.session.root(main)
+    return [...own, main, ...active.filter((id) => id !== main && id !== sessionID && data.session.root(id) === mainRoot)]
+  }
+
+  const permissions = createMemo(() =>
+    requestOwners(data.session.permission.sessions).flatMap((sessionID) => data.session.permission.list(sessionID) ?? []),
+  )
   const promptedPermissions = createMemo(() =>
     local.permission.mode === "autoaccept" ? permissions().filter((request) => request.metadata?.required === true) : permissions(),
   )
@@ -276,7 +277,7 @@ export function Session(props: {
   const forms = createMemo(() => {
     const global = docked() ? [] : (data.session.form.list("global", location()) ?? [])
     if (session()?.parentID) return global
-    return [currentSessionID(), ...descendantSessionIDs()]
+    return requestOwners(data.session.form.sessions)
       .flatMap((sessionID) => data.session.form.list(sessionID) ?? [])
       .concat(global)
   })
@@ -468,26 +469,12 @@ export function Session(props: {
       void data.session.sync(main).catch(() => undefined)
     }),
   )
-
-  createEffect(
-    on([descendantSessionIDs, () => client.connection.status()], ([sessionIDs, status]) => {
-      if (status !== "connected") return
-      void Promise.allSettled(
-        sessionIDs.flatMap((sessionID) => [data.session.permission.sync(sessionID), data.session.form.sync(sessionID)]),
-      )
-    }),
-  )
-
   createEffect(() => {
     if (client.connection.status() !== "connected") return
     setSynced(false)
     const sessionID = currentSessionID()
     void (async () => {
-      await Promise.all([
-        data.session.sync(sessionID, { children: true }),
-        data.session.permission.sync(sessionID).catch(() => undefined),
-        data.session.form.sync(sessionID).catch(() => undefined),
-      ])
+      await data.session.sync(sessionID, { children: true })
       const info = data.session.get(sessionID)
       if (!info) {
         toast.show({

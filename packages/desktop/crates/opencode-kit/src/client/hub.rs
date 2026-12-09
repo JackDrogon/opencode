@@ -324,20 +324,22 @@ impl EventReceiver {
     /// Discards every queued item, advancing the barrier generation so subsequent coalescing never
     /// merges across the discard boundary, and drops retired items outside the queue lock.
     pub fn clear(&self) {
-        let drained = {
-            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.barrier_gen = q.barrier_gen.wrapping_add(1);
-            q.current_gen_floor = 0;
-            q.dst_segment = None;
-            q.unpolled_batches = 0;
-            q.deferred_bytes = 0;
-            q.item_gens.clear();
-            let items = std::mem::take(&mut q.items);
-            q.shrink_if_oversized();
-            self.state.store(q.state_bits(), Ordering::Release);
-            items
-        };
-        drop(drained);
+        drop(self.take_pending());
+    }
+
+    /// Atomically detaches the queued backlog so callers can keep events their resync cannot replace.
+    pub fn take_pending(&self) -> VecDeque<Incoming> {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.barrier_gen = q.barrier_gen.wrapping_add(1);
+        q.current_gen_floor = 0;
+        q.dst_segment = None;
+        q.unpolled_batches = 0;
+        q.deferred_bytes = 0;
+        q.item_gens.clear();
+        let items = std::mem::take(&mut q.items);
+        q.shrink_if_oversized();
+        self.state.store(q.state_bits(), Ordering::Release);
+        items
     }
 
     /// Waking stream deliveries accumulated since this receiver last drained empty.

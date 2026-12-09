@@ -20,14 +20,14 @@ export default defineApp({
       json: { data: [assistant("msg_c_2", "Done.", 2000), user("msg_c_1", "Look for the parser", 1000)], cursor: {} },
     },
     { path: "/api/session/ses_c/inbox", json: { data: [] } },
-    // TS reads the session's requests, Rust its location's (O93-asks-by-location).
-    { path: "/api/session/ses_c/permission", json: { data: [request] } },
+    // Rust reads the location's requests; TS receives the replay below (O93-asks-by-location).
     { path: "/api/permission/request", json: { location: child.location, data: [request] } },
     { method: "POST", path: "/api/session/ses_c/permission/per_1/reply", status: 204 },
     // The Rust prompt under the child's composer mounts its footer, which reads the goal; TS mounts no prompt here.
     { method: "POST", path: "/api/rpc/opencode.goal/get", json: { output: null } },
   ],
   steps: [
+    { event: { id: "evt_asked", created: 1, location: child.location, type: "permission.asked", data: request } },
     // Since `@opentui/core` 0.9.9, TS can draw the prompt while its tab is still the child's, before the tab moves to
     // the root session; the checkpoint waits for the root's tab, which shows the pending permission (`!`).
     { checkpoint: "prompted", until: "! Plan the release", deviation: [{ file: "X04-subagents-view", cells: 1238 }] },

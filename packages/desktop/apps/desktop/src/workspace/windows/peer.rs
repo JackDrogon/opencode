@@ -36,6 +36,7 @@ mod vault;
 mod wake;
 
 pub use heard::{discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
+pub(crate) use heard::{note_pending_change, pending_revision};
 pub(crate) use wake::{set_obstruction, set_sleeping};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,6 +78,8 @@ struct Stream {
     /// Unpolled delivery batches transferred from `events` into `pending` that have not yet
     /// finished applying (`0` once `pending` drains empty or is discarded).
     pending_unpolled: Cell<u64>,
+    /// Shared by all windows: a read issued before an interaction changed cannot overwrite it.
+    pending_revision: Cell<u64>,
 }
 
 /// One server's shared data and stream, held by its windows.
@@ -573,7 +576,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             };
             let peer = Rc::new(ServerPeer {
                 vault: RefCell::new(vault),
-                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0) },
+                stream: Stream { hub, events, pending: RefCell::default(), pending_unpolled: Cell::new(0), pending_revision: Cell::new(0) },
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),

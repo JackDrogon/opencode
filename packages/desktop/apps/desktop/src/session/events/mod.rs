@@ -231,7 +231,16 @@ impl App {
                 if ty == "session.tool.progress" {
                     tool_progress::strip_tool_progress_metadata(&mut data, keep.tool_progress_meta);
                 }
-                let session_id = Box::from(data["sessionID"].as_str().unwrap_or(""));
+                let session_id = Box::from(
+                    if ty == "form.created" {
+                        data["form"]["sessionID"]
+                            .as_str()
+                            .or_else(|| data["sessionID"].as_str())
+                    } else {
+                        data["sessionID"].as_str()
+                    }
+                    .unwrap_or(""),
+                );
                 let hub_at = (ty == "session.text.delta")
                     .then(|| opencode_kit::client::heard_at(&data))
                     .flatten();
@@ -252,6 +261,7 @@ impl App {
                 })
             }
             Incoming::Opened => {
+                self.reset_pending_replay();
                 crate::reconnect::request_active(self, false);
                 crate::reconnect::request_shared(self, false);
                 Heard::Message(Box::new(Incoming::Opened))
@@ -259,11 +269,24 @@ impl App {
             // Arm per-server stream gaps before any post-resync delta in the same batch is applied
             // (crucial when deliberate lifecycle resyncs reopen at 0 ms without `Incoming::StreamDown`).
             Incoming::Reconnected => {
+                self.reset_pending_replay();
                 crate::reconnect::arm_stream_gaps(self);
                 self.resync_shared();
                 Heard::Message(Box::new(Incoming::Reconnected))
             }
             other => Heard::Message(Box::new(other)),
+        }
+    }
+
+    /// The native and Web readers emit Opened/Reconnected before forwarding any replay frames.
+    /// Clear this peer's mirror once, not again when each window reacts to the handshake.
+    pub(super) fn reset_pending_replay(&mut self) {
+        crate::windows::peer::note_pending_change(self);
+        if !rune::Tracked::untracked(&self.pending).is_empty() {
+            self.pending.clear();
+        }
+        if !rune::Tracked::untracked(&self.requests).is_empty() {
+            self.requests.clear();
         }
     }
 
@@ -551,12 +574,6 @@ impl App {
                 }
                 // The server's own idle mark, like Desktop's re-read after a run ends.
                 if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Info(sid.to_owned())).ok(); }
-                // Reconcile pending requests when a run ends: interrupting a tool waiting on
-                // permission drops it in `Effect.ensuring` without emitting `permission.replied`
-                // (`packages/core/src/permission.ts:212`).
-                if self.pending.iter().any(|p| p.session() == sid) || self.requests.iter().any(|(s, _)| s == sid) {
-                    self.reread_requests(sid);
-                }
                 true
             }
             "session.viewed" => {
@@ -579,11 +596,13 @@ impl App {
             "permission.asked" | "form.created" => {
                 let parsed = if ty == "form.created" { opencode_kit::model::parse_form(data) } else { opencode_kit::model::parse_permission(data) };
                 let Some(p) = parsed else { return false };
+                crate::windows::peer::note_pending_change(self);
                 self.request_reads.note_sse(p.id());
                 self.add_pending(p)
             }
             "permission.replied" | "form.replied" | "form.cancelled" => {
                 let rid = reply_request_id(ty, data);
+                crate::windows::peer::note_pending_change(self);
                 let had_p = rune::Tracked::untracked(&self.pending).iter().any(|p| p.id() == rid);
                 let had_r = rune::Tracked::untracked(&self.requests).iter().any(|(_, r)| r == rid);
                 if had_p { self.pending.retain(|p| p.id() != rid); }

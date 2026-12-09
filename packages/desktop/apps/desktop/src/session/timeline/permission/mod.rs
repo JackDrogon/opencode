@@ -224,6 +224,7 @@ impl PermissionHost for App {
     }
 
     fn on_permission_replied(&mut self, id: &str) {
+        crate::windows::peer::note_pending_change(self);
         self.pending.retain(|p| p.id() != id);
         self.requests.retain(|(_, r)| r != id);
         self.request_reads.forget_sse(id);

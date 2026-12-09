@@ -78,7 +78,7 @@ pub use voice::{
     VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
     VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
 };
-pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
+pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PendingRead, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)] pub use worker::{install_rewind_write_hook, install_session_menu_write_hook};

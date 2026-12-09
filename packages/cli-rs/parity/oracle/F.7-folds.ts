@@ -48,6 +48,12 @@ type Schema = Record<string, unknown> & {
 // with its first key (`messages.ses_a`).
 const allow: { case: string; field: string; deviation: string }[] = [
   { case: "server.connected@loaded", field: "requests", deviation: "D01a-store-core.md" },
+  // TS drops what waits for an answer at `server.connected` and takes what the stream replays; the oracle replays nothing.
+  ...["permissions.ses_a", "forms.ses_a"].map((field) => ({
+    case: "server.connected@loaded",
+    field,
+    deviation: "O93-asks-by-location.md",
+  })),
   ...["permission.asked@empty", "form.created@empty"].flatMap((name) =>
     ["family.ses_a", "requests", "sessions.ses_a"].map((field) => ({
       case: name,

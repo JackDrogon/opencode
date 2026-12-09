@@ -7,6 +7,20 @@ use opencode_kit::client::Incoming;
 use crate::App;
 use crate::events::Heard;
 
+pub(crate) fn pending_revision(s: &App) -> u64 {
+    rune::Tracked::untracked(&s.store)
+        .peer
+        .as_ref()
+        .map_or(0, |peer| peer.stream.pending_revision.get())
+}
+
+pub(crate) fn note_pending_change(s: &App) {
+    if let Some(peer) = &rune::Tracked::untracked(&s.store).peer {
+        let revision = &peer.stream.pending_revision;
+        revision.set(revision.get().wrapping_add(1));
+    }
+}
+
 /// `poll`: drains available stream events into `peer.stream.pending` with coalescing (so
 /// superseded `session.tool.progress` snapshots collapse immediately instead of backing up),
 /// applies popped items to the shared copy inside the frame `deadline` slice, and returns what
@@ -206,24 +220,43 @@ pub fn stream_gap_stats(s: &App) -> StreamGapStats {
 }
 
 
-/// Server-wide gap discard: clears `peer.stream.events`, `peer.stream.pending`, and every
-/// `Member::heard`, marks sibling members `View::Stale` + `resync_owed = true`, and invokes their
-/// wakers outside all borrows so every window on this server resyncs instead of replaying backlog.
+/// Server-wide gap discard. Keep interaction and connection frames in stream order: a healthy
+/// socket can survive the gap, and the session index cannot replace these events.
 pub fn discard_server_backlog(s: &App) -> bool {
     let link = rune::Tracked::untracked(&s.store);
     let Some(peer) = &link.peer else {
         return false;
     };
     let token = link.token;
-    peer.stream.events.clear();
+    let queued = peer.stream.events.take_pending();
     peer.stream.pending_unpolled.set(0);
     let dropped_pending = {
         let mut pending = peer.stream.pending.borrow_mut();
-        let taken = std::mem::take(&mut *pending);
-        if pending.capacity() > 128 {
-            pending.shrink_to(16);
+        let mut dropped = Vec::new();
+        for item in std::mem::take(&mut *pending).into_iter().chain(queued) {
+            let keep = match &item {
+                Incoming::Opened
+                | Incoming::Reconnected
+                | Incoming::StreamDown(_)
+                | Incoming::Unanswered(_) => true,
+                Incoming::Event { ty, .. } => matches!(
+                    ty.as_str(),
+                    "server.connected"
+                        | "permission.asked"
+                        | "permission.replied"
+                        | "form.created"
+                        | "form.replied"
+                        | "form.cancelled"
+                ),
+                _ => false,
+            };
+            if keep {
+                pending.push_back(item);
+            } else {
+                dropped.push(item);
+            }
         }
-        taken
+        dropped
     };
     if !dropped_pending.is_empty() {
         opencode_ui::drop_off_ui(dropped_pending);

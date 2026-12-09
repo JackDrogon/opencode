@@ -1,14 +1,16 @@
 //! Sleep, lock, wall-clock freeze, and obstruction backlog discard + resync coordinator
 //! (`anomalyco/opencode#70614`): executes pure [`machine`] effects without touching `s.inbox`,
-//! reloads changed inactive resident tabs, lands open timelines settled, kicks candidate
-//! `Request::Pending` reads once shared index resync completes, and reconciles alerts to at most
+//! reloads changed inactive resident tabs, lands open timelines settled, checks known global
+//! forms after the shared index resync, and reconciles alerts to at most
 //! one notification per newly actionable unread session and one audio clip per tick.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use opencode_kit::client::PendingRead;
 use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
+use opencode_kit::wire_error::WireError;
 pub(super) use opencode_runtime::machines::resync::PollAction;
 use opencode_runtime::machines::resync::{
     self as machine, Effect, LockMask, Obstruction, PowerKind, ResumeProbe,
@@ -330,43 +332,13 @@ fn discard_and_resync_member(s: &mut App, key: &ServerKey, mut tx: Option<&mut T
 
 fn kick_candidate_pending_reads(s: &mut App, server: &ServerKey) -> bool {
     with_target_server(s, server, |s| {
-        let mut sids: Vec<String> = Vec::new();
-        let mut global_dirs: Vec<Option<String>> = Vec::new();
-        let push_sid = |sids: &mut Vec<String>, sid: &str| {
-            if !sid.is_empty() && sid != "global" && !sids.iter().any(|x| x == sid) {
-                sids.push(sid.to_owned());
-            }
-        };
-        for sid in Tracked::untracked(&s.running).iter() {
-            push_sid(&mut sids, sid);
-        }
-        for (sid, _) in Tracked::untracked(&s.requests).iter() {
-            push_sid(&mut sids, sid);
-        }
-        for p in Tracked::untracked(&s.pending).iter() {
-            if p.session() == "global" {
-                let dir = p.directory().filter(|d| !d.is_empty()).map(str::to_owned);
-                if !global_dirs.contains(&dir) {
-                    global_dirs.push(dir);
-                }
-            } else {
-                push_sid(&mut sids, p.session());
-            }
-        }
-        let open_id = match &*Tracked::untracked(&s.route) {
-            Route::Session { id, server: route_srv }
-                if route_srv == server && !Tracked::untracked(&s.queue.starts).has(id) =>
-            {
-                Some(id.clone())
-            }
-            _ => None,
-        };
-        if let Some(id) = &open_id {
-            s.read_open_requests(id);
-        }
-        for sid in &sids {
-            s.read_requests(sid);
-        }
+        // Session interactions survive the discard in the shared event queue. Global forms
+        // have a separate location-scoped sync path; retain it for the locations we know.
+        let global_dirs: HashSet<Option<String>> = Tracked::untracked(&s.pending)
+            .iter()
+            .filter(|p| p.session() == "global")
+            .map(|p| p.directory().filter(|d| !d.is_empty()).map(str::to_owned))
+            .collect();
         for dir in &global_dirs {
             s.read_global_forms(dir.as_deref());
         }
@@ -660,7 +632,7 @@ pub(super) fn on_active_landed(s: &mut App, epoch: u64, tx: &mut Tx) {
     dispatch_event(s, Some(tx), Event::ActiveLanded { server, epoch, synced_now });
 }
 
-pub(super) fn on_pending_landed(s: &mut App, epoch: u64, tx: &mut Tx) {
+fn on_pending_landed(s: &mut App, epoch: u64, tx: &mut Tx) {
     let server = crate::servers::runtime::active(s).clone();
     let has_active = Tracked::untracked(&s.request_reads).has_active_reads();
     dispatch_event(
@@ -668,6 +640,47 @@ pub(super) fn on_pending_landed(s: &mut App, epoch: u64, tx: &mut Tx) {
         Some(tx),
         Event::PendingLanded { server, epoch, has_active, now: rune::time::Instant::now() },
     );
+}
+
+pub(super) fn land_pending(
+    s: &mut App,
+    read: PendingRead,
+    permissions: Result<Vec<Pending>, WireError>,
+    forms: Result<Vec<Pending>, WireError>,
+    tx: &mut Tx,
+) -> bool {
+    let directory = read.directory.as_deref();
+    if s.request_reads.is_stale(&read.session, directory, read.epoch) {
+        return false;
+    }
+    // A sibling window may have applied a terminal event or handshake since dispatch.
+    // Retry an overtaken snapshot rather than letting it resurrect a settled request.
+    if read.stream_revision != windows::peer::pending_revision(s) {
+        s.settle_pending(&read.session, directory, read.epoch, true, tx);
+        on_pending_landed(s, read.epoch, tx);
+        return false;
+    }
+
+    let retry = |result: &Result<Vec<Pending>, WireError>| {
+        matches!(result, Err(error) if error.status() != Some(404))
+    };
+    s.settle_pending(
+        &read.session,
+        directory,
+        read.epoch,
+        retry(&permissions) || retry(&forms),
+        tx,
+    );
+    let mut changed = false;
+    // Each list settles independently: an HTTP error never prunes cached items.
+    if let Ok(items) = permissions {
+        changed |= apply_pending_kind(s, &read.session, directory, false, items);
+    }
+    if let Ok(items) = forms {
+        changed |= apply_pending_kind(s, &read.session, directory, true, items);
+    }
+    on_pending_landed(s, read.epoch, tx);
+    changed
 }
 
 /// Plays at most one highest-priority reconciled sound clip accumulated across all servers that
@@ -679,12 +692,11 @@ pub(crate) fn flush_resync_sound(s: &mut App) {
     dispatch_event(s, None, Event::FlushSound);
 }
 
-/// Applies one `/permission` (`is_form = false`) or `/form` (`is_form = true`) snapshot at `epoch`.
-pub(super) fn apply_pending_kind(
+/// Applies one `/permission` (`is_form = false`) or `/form` (`is_form = true`) snapshot.
+fn apply_pending_kind(
     s: &mut App,
     session: &str,
     directory: Option<&str>,
-    epoch: u64,
     is_form: bool,
     items: Vec<Pending>,
 ) -> bool {
@@ -706,7 +718,6 @@ pub(super) fn apply_pending_kind(
         s.requests.iter().filter(|(sid, id)| {
             sid == session
                 && !in_items(id)
-                && !s.request_reads.arrived_after(id, epoch)
                 && crate::session::meta::status::lookup_pending_indexed(
                     pending, id, &mut hits, &mut by_id, |p| matches_kind(p) && matches_dir(p),
                 )
@@ -717,24 +728,11 @@ pub(super) fn apply_pending_kind(
     let mut dropped: Vec<String> = s
         .pending
         .iter()
-        .filter(|p| {
-            p.session() == session
-                && matches_kind(p)
-                && matches_dir(p)
-                && !in_items(p.id())
-                && !s.request_reads.arrived_after(p.id(), epoch)
-        })
+        .filter(|p| p.session() == session && matches_kind(p) && matches_dir(p) && !in_items(p.id()))
         .map(|p| p.id().to_owned())
         .collect();
     if !dropped.is_empty() {
-        let reads = &s.request_reads;
-        s.pending.retain(|p| {
-            p.session() != session
-                || !matches_kind(p)
-                || !matches_dir(p)
-                || in_items(p.id())
-                || reads.arrived_after(p.id(), epoch)
-        });
+        s.pending.retain(|p| p.session() != session || !matches_kind(p) || !matches_dir(p) || in_items(p.id()));
         changed = true;
     }
     drop(item_ids);

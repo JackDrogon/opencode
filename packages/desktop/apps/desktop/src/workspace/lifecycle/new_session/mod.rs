@@ -570,7 +570,6 @@ impl App {
             self.ensure_session_worktrees(id, false);
             crate::subagents::jobs::list(self, id);
         }
-        self.read_requests(id);
         self.open_page(id, tx);
         self.tail_moves(id);
     }

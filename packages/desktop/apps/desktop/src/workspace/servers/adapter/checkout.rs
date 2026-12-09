@@ -288,16 +288,10 @@ pub(super) fn parked_half_readiness(
         if snap::is_parked_stale(s, key, &snap_cells) {
             return Readiness::ReadyNow;
         }
-        let source_cell = snap::cell(&data.source);
-        let rr_cell = snap::cell(&half.request_reads);
+    }
+    if !link_down {
         out = out.merge(crate::session_status::parked_readiness(
-            s,
-            key,
-            source,
             Tracked::untracked(&half.request_reads),
-            &cells,
-            source_cell,
-            rr_cell,
             now,
             now_inst,
         ));

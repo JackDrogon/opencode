@@ -683,12 +683,9 @@ fn routes(recording: &Recording) -> Vec<MemoryRoute> {
     scenario
         .chain(exchanges().map(|entry| recorded(entry).with_query(entry.query.clone())))
         .chain(exchanges().map(recorded))
-        .chain([MemoryRoute::json(
-            "GET",
-            "/api/permission/request",
-            200,
-            &support::list(&recording.directory, serde_json::json!([])),
-        )])
+        .chain(["/api/permission/request", "/api/form"].map(|path| {
+            MemoryRoute::json("GET", path, 200, &support::list(&recording.directory, serde_json::json!([])))
+        }))
         .collect()
 }
 

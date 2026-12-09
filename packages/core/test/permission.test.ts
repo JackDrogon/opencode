@@ -1,5 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
-import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -1117,6 +1117,157 @@ describe("Permission", () => {
       const other = yield* service.ask(assertion({ id: Permission.ID.create("per_other") }))
       yield* service.reply({ requestID: first.id, reply: "reject" })
       expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
+    }),
+  )
+
+  // Event streams replay list() after registering for live events: a reply announced while its request is still
+  // listed would let a stream opening in between replay the answered request after the reply.
+  it.effect("drops a request from list() before announcing its reply", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const service = yield* Permission.Service
+      const ask = (call: string, messageID: string) =>
+        service.ask(
+          assertion({
+            id: Permission.ID.create(`per_${call}`),
+            source: { type: "tool", messageID, id: `call_${call}` },
+          }),
+        )
+      const listed: string[][] = []
+      const unlisten = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type
+          ? service.list().pipe(Effect.map((requests) => void listed.push(requests.map((request) => request.id))))
+          : Effect.void,
+      )
+      const once = yield* ask("once", "msg_one")
+      const first = yield* ask("first", "msg_two")
+      const sibling = yield* ask("sibling", "msg_two")
+      yield* service.reply({ requestID: once.id, reply: "once" })
+      yield* service.reply({ requestID: first.id, reply: "reject" })
+      yield* unlisten
+      expect(listed).toEqual([[first.id, sibling.id], [sibling.id], []])
+    }),
+  )
+
+  // Clients mirror pending requests from events alone, so every way out of `pending` must announce a reply.
+  it.effect("withdraws an interrupted waiter's request with a reply event", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: unknown[] = []
+      const unlisten = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type ? Effect.sync(() => void replied.push(event.data)) : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unlisten)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(yield* service.list()).toEqual([])
+      expect(replied).toEqual([{ sessionID: request.sessionID, requestID: request.id, reply: "reject" }])
+    }),
+  )
+
+  it.effect("leaves a request that reuses an answered request's ID to its own owner", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      // Asked again with the same ID after the first request's reply settles, before its waiter resumes.
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      const successor = yield* service.ask(assertion({ id: request.id, resources: ["successor.ts"] })).pipe(Effect.exit)
+      yield* Fiber.join(fiber)
+
+      expect(Exit.isSuccess(successor)).toBe(true)
+      expect((yield* service.list()).map((item) => [item.id, item.resources])).toEqual([[request.id, ["successor.ts"]]])
+    }),
+  )
+
+  it.live("settles every waiter on close even when a rejection fails to publish", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const first = yield* waitForRequest({ id: Permission.ID.create("per_close_one") })
+      const second = yield* waitForRequest({ id: Permission.ID.create("per_close_two") })
+      const attempted: unknown[] = []
+      const unlisten = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type
+          ? Effect.sync(() => void attempted.push(event.data)).pipe(Effect.andThen(Effect.die("reply listener failed")))
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unlisten)
+
+      yield* Effect.exit(first.service.close)
+
+      expect(attempted[0]).toEqual({ sessionID: first.request.sessionID, requestID: first.request.id, reply: "reject" })
+      for (const fiber of [first.fiber, second.fiber]) {
+        const exit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds"))
+        expect(
+          Option.isSome(exit) &&
+            Exit.isFailure(exit.value) &&
+            exit.value.cause.reasons.some(
+              (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError,
+            ),
+        ).toBe(true)
+      }
+      expect(yield* first.service.list()).toEqual([])
+    }),
+  )
+
+  it.live("claims and settles all waiters on close before publishing any rejection", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const first = yield* waitForRequest({ id: Permission.ID.create("per_close_block_one") })
+      const second = yield* waitForRequest({ id: Permission.ID.create("per_close_block_two") })
+      const paused = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const unlisten = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type &&
+        (event.data as { requestID: Permission.ID }).requestID === first.request.id
+          ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unlisten)
+
+      const closing = yield* Effect.forkScoped(first.service.close)
+      yield* Deferred.await(paused)
+
+      expect(yield* first.service.list()).toEqual([])
+      const lateReply = yield* first.service.reply({ requestID: second.request.id, reply: "always" }).pipe(Effect.flip)
+      expect(lateReply).toBeInstanceOf(Permission.NotFoundError)
+
+      for (const fiber of [first.fiber, second.fiber]) {
+        const exit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("2 seconds"))
+        expect(
+          Option.isSome(exit) &&
+            Exit.isFailure(exit.value) &&
+            exit.value.cause.reasons.some(
+              (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError,
+            ),
+        ).toBe(true)
+      }
+
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(closing)
+    }),
+  )
+
+  it.effect("keeps a request pending when its reply event publication fails", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const service = yield* Permission.Service
+      const asked = yield* service.ask(assertion({ id: Permission.ID.create("per_unannounced") }))
+      const unlisten = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type ? Effect.die("reply listener failed") : Effect.void,
+      )
+      expect(Exit.isFailure(yield* Effect.exit(service.reply({ requestID: asked.id, reply: "once" })))).toBe(true)
+      expect((yield* service.list()).map((request) => request.id)).toEqual([asked.id])
+
+      yield* unlisten
+      yield* service.reply({ requestID: asked.id, reply: "once" })
+      expect(yield* service.list()).toEqual([])
     }),
   )
 

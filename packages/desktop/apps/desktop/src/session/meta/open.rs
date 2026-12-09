@@ -664,7 +664,6 @@ impl App {
                     crate::plugin_host::dormant::wake(self, "goal", crate::plugin_host::dormant::Why::Use);
                 }
                 self.list_children(id);
-                self.read_open_requests(id);
                 if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {
                     crate::subagents::shells::list(self, &dir);
                     self.prefetch_review_vcs(&dir);
@@ -682,7 +681,7 @@ impl App {
     }
 
     /// The event stream came back: re-reads what a gap may have made stale in the server's copy
-    /// (what's running, the session list and projects, pending requests), like the first load,
+    /// (what's running, the session list and projects), like the first load,
     /// once for all its windows (`App::apply_shared`).
     pub(crate) fn resync_shared(&mut self) {
         self.refresh_recent();
@@ -699,7 +698,7 @@ impl App {
     }
 
     /// The event stream came back, in each window: reset per-window request and worktree marks,
-    /// then re-read the open session's inbox, requests, shells, worktrees, latest page, running or
+    /// then re-read the open session's inbox, shells, worktrees, latest page, running or
     /// gapped resident tabs, and subagents' pages (runs after `stream_back()` bumps the pool epoch).
     pub(crate) fn resync_view(&mut self) {
         self.forget_request_reads();
@@ -719,7 +718,6 @@ impl App {
         if let Some(id) = &open_id {
             self.send_inbox_request(id);
             self.list_children(id);
-            self.read_open_requests(id);
             self.ensure_session_worktrees(id, false);
             self.reload_session(id);
         }

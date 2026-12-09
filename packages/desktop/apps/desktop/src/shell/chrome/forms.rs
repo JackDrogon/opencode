@@ -222,6 +222,13 @@ impl App {
         }
         let mut changed = self.requests.insert((p.session().to_owned(), p.id().to_owned()));
         if !self.pending.iter().any(|x| x.id() == p.id()) {
+            // Replay can include a child that has not appeared in the session index or SSE yet.
+            if p.session() != "global"
+                && !p.session().is_empty()
+                && let Some(missing) = self.missing_ancestor(p.session())
+            {
+                self.fetch_info(&missing);
+            }
             let id = p.id().to_owned();
             self.pending.push(p);
             self.auto_answer(&id);
@@ -231,6 +238,7 @@ impl App {
     }
 
     pub(crate) fn forget(&mut self, id: &str) {
+        crate::windows::peer::note_pending_change(self);
         self.pending.retain(|p| p.id() != id);
         self.requests.retain(|(_, r)| r != id);
         self.request_reads.forget_sse(id);

@@ -170,9 +170,28 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       if (index !== -1) return { sessionID, index }
       if (previous?.sessionID === sessionID) return previous
     })
+    // Roots with work under them, each from its own small index, so a permission or form change does not re-read them.
+    const runningRoots = createMemo(() => new Set(data.session.active().map(root)))
+    // Parked synthetic context (user shells, plan reminders) stays pending without execution; only work counts as busy.
+    // An input admitted before the latest idle was left behind by a run that settled without it (e.g. one that
+    // failed before promotion), so nothing is working on it.
+    const workingRoots = createMemo(() => {
+      const roots = new Set<string>()
+      for (const id of data.session.pending.working()) {
+        const idle = data.session.get(id)?.time.idle
+        if (
+          data.session.pending
+            .list(id)
+            .some((item) => item.type !== "synthetic" && (idle === undefined || item.time.created > idle))
+        ) {
+          roots.add(root(id))
+        }
+      }
+      return roots
+    })
     const computeStatus = (sessionID: string) => {
       const session = root(sessionID)
-      const members = family(session)
+      const inFamily = (id: string) => root(id) === session
       return {
         // Unread reads the root session only: background subagent completions wake the parent,
         // whose own idle transition then carries the signal.
@@ -182,21 +201,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
             ? ("error" as const)
             : ("activity" as const),
         promptPulse: promptPulses()[session] ?? 0,
-        attention: members.some((id) => (data.session.permission.list(id)?.length ?? 0) > 0)
+        attention: data.session.permission.sessions().some(inFamily)
           ? ("permission" as const)
-          : members.some((id) => (data.session.form.list(id)?.length ?? 0) > 0)
+          : data.session.form.sessions().some(inFamily)
             ? ("question" as const)
             : (false as const),
-        // Parked synthetic context (user shells, plan reminders) stays pending without execution; only work counts as busy.
-        // An input admitted before the latest idle was left behind by a run that settled without it (e.g. one that
-        // failed before promotion), so nothing is working on it.
-        busy: members.some((id) => {
-          if (data.session.status(id) === "running") return true
-          const idle = data.session.get(id)?.time.idle
-          return data.session.pending
-            .list(id)
-            .some((item) => item.type !== "synthetic" && (idle === undefined || item.time.created > idle))
-        }),
+        busy: runningRoots().has(session) || workingRoots().has(session),
         renaming: data.session.title.pending(session),
       }
     }
@@ -357,12 +367,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
           .filter((sessionID) => sessionID !== current())
         for (const sessionID of sessions) {
           if (stale) return
-          await Promise.allSettled([
-            data.session.message.sync(sessionID),
-            data.session.pending.sync(sessionID),
-            data.session.permission.sync(sessionID),
-            data.session.form.sync(sessionID),
-          ])
+          await Promise.allSettled([data.session.message.sync(sessionID), data.session.pending.sync(sessionID)])
         }
       }, TAB_PREFETCH_DELAY)
       onCleanup(() => {
@@ -442,6 +447,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       },
       current,
       status,
+      running: (sessionID: string) => runningRoots().has(root(sessionID)),
       scrollAnchor(sessionID: string) {
         const target = root(sessionID)
         if (!state().tabs.some((tab) => tab.sessionID === target)) return

@@ -29,6 +29,15 @@ pub enum FlagsOutcome {
     Failed,
 }
 
+/// Correlates an explicit permissions/forms read with its session and shared stream state.
+#[derive(Clone, Debug)]
+pub struct PendingRead {
+    pub session: String,
+    pub directory: Option<String>,
+    pub epoch: u64,
+    pub stream_revision: u64,
+}
+
 #[derive(Clone)]
 pub enum Incoming {
     Sessions { sessions: Vec<SessionInfo>, epoch: u64 },
@@ -93,9 +102,7 @@ pub enum Incoming {
     /// error on one endpoint never prunes cached items, tagged with the fetch's `epoch` so a
     /// delayed snapshot never drops a request that arrived over SSE while the GET was in flight.
     Pending {
-        session: String,
-        directory: Option<String>,
-        epoch: u64,
+        read: PendingRead,
         permissions: Result<Vec<Pending>, WireError>,
         forms: Result<Vec<Pending>, WireError>,
     },
@@ -240,7 +247,7 @@ pub enum Request {
     /// [`Request::Info`] for a session named in a message, which may not exist: replied as
     /// `Incoming::Info`, or `Incoming::LookupMissing` when the server can't give it.
     Lookup(String),
-    Pending { session: String, directory: Option<String>, epoch: u64 },
+    Pending(PendingRead),
     /// A session's undelivered items (`Incoming::Inbox`), stamped with the inbox's start revision.
     Inbox { session: String, since: u64 },
     /// Which sessions are running (`/api/session/active`).

@@ -400,13 +400,13 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
             Ok(ids) => Incoming::Active { ids, epoch },
             Err(e) => Incoming::ActiveFailed(e),
         }),
-        Request::Pending { session, directory, epoch } => {
-            let (permissions, forms) = if session == "global" {
-                (Ok(Vec::new()), server.pending_global_forms(directory.as_deref()).await)
+        Request::Pending(read) => {
+            let (permissions, forms) = if read.session == "global" {
+                (Ok(Vec::new()), server.pending_global_forms(read.directory.as_deref()).await)
             } else {
-                (server.pending_permissions(&session).await, server.pending_forms(&session).await)
+                (server.pending_permissions(&read.session).await, server.pending_forms(&read.session).await)
             };
-            send(Incoming::Pending { session, directory, epoch, permissions, forms })
+            send(Incoming::Pending { read, permissions, forms })
         }
         Request::Worktrees { project, root } => send(match server.worktrees(&project, &root).await {
             Ok((directories, managed)) => Incoming::Worktrees { project, directories, managed },

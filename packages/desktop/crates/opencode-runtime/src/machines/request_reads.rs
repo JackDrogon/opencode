@@ -1,8 +1,7 @@
-//! The pending-request read machine: which sessions' permissions and forms
-//! this connection has read, the response-gated background pacer, and retry backoff.
+//! Explicit permission/form sync: completed reads, in-flight reads and paced retries.
 
 use std::borrow::Borrow;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,8 +19,6 @@ const RETRY_MAX: f64 = 30.0;
 /// Per-session pending-request fetch state on the current connection (absence means unread).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SessionRead {
-    /// Inactive candidate queued by reconnect priority `rank` (lower = higher priority).
-    Queued { rank: usize },
     /// A `Request::Pending` fetch stamped with `epoch` is currently in flight.
     InFlight { epoch: u64, attempts: u32 },
     /// A prior fetch failed transiently; retry at `at` (the host clock).
@@ -42,7 +39,7 @@ enum BgPacer {
 /// Owned composite key for [`RequestReads`]'s session map (`(session, directory)`), enabling
 /// zero-allocation borrowed lookup via `(&str, Option<&str>)`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ReadKey(pub String, pub Option<String>);
+struct ReadKey(String, Option<String>);
 
 trait ReadKeyRef {
     fn parts(&self) -> (&str, Option<&str>);
@@ -102,19 +99,11 @@ fn normalize_dir_owned(session: &str, directory: Option<String>) -> Option<Strin
     directory.filter(|d| normalize_dir(session, Some(d.as_str())).is_some())
 }
 
-pub fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
-    ReadKey(session.to_owned(), normalize_dir(session, directory).map(str::to_owned))
-}
-
 pub enum ReadEvent {
     /// Request a session's pending permissions and forms (or global forms for `directory`) immediately.
     ReadNow { session: String, directory: Option<String> },
-    /// Re-fetch a session's pending permissions and forms even when already read on this
-    /// connection (e.g. after execution ends, since server interrupt drops pending permissions
-    /// without emitting `permission.replied`).
-    Reread { session: String, directory: Option<String> },
-    /// Reconcile prioritized background keys and advance the response-gated pacer / retry timers.
-    SyncTabs { keys: Vec<ReadKey>, now: f64 },
+    /// Advance the response-gated retry pacer.
+    RetryDue { now: f64 },
     /// A `Request::Pending` reply arrived for `session` at `epoch`.
     Settled { session: String, directory: Option<String>, epoch: u64, failed: bool, now: f64 },
     /// Connection dropped: forget all read marks and pending schedules.
@@ -182,18 +171,6 @@ pub enum ReadEffect {
     SyncWake { now: f64, at: Option<f64> },
 }
 
-/// Which sessions' pending requests this connection has read ([`RequestReads`]'s completed session keys), the
-/// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
-pub type StatusPollStamp = ([u64; 11], [u64; 9], u8, bool);
-
-/// Cached poll stamp paired with the earliest future timer deadline (`None` when quiet or
-/// waiting on an in-flight background read) so settled idle ticks skip scanning `sessions`.
-#[derive(Clone, Copy)]
-pub struct StatusPollCache {
-    pub stamp: StatusPollStamp,
-    pub next_due: Option<f64>,
-}
-
 #[derive(Default)]
 pub struct RequestReads {
     sessions: HashMap<ReadKey, SessionRead>,
@@ -206,8 +183,6 @@ pub struct RequestReads {
     reset_epoch: u64,
     /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
     sse_seen: HashMap<String, u64>,
-    /// Per-window short-circuit stamp for the host's status poll so multi-window instances never alias.
-    pub poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
     /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
     wake: std::cell::Cell<ReadWakeState>,
 }
@@ -228,30 +203,24 @@ impl RequestReads {
         self.sessions.get(lookup).copied()
     }
 
-    pub fn is_key_read_or_active(&self, session: &str, directory: Option<&str>) -> bool {
-        matches!(
-            self.get_ref(session, normalize_dir(session, directory)),
-            Some(SessionRead::Read | SessionRead::InFlight { .. } | SessionRead::Retry { .. })
-        )
+    fn is_key_read_or_active(&self, session: &str, directory: Option<&str>) -> bool {
+        self.get_ref(session, normalize_dir(session, directory))
+            .is_some()
     }
 
     pub fn is_read_or_active(&self, id: &str) -> bool {
         self.is_key_read_or_active(id, None)
     }
 
-    /// True while any permission/form read is actively in flight, queued behind the pacer, or
-    /// awaiting retry backoff (bounded by `RESYNC_SETTLE_TIMEOUT` so transient failures do not
+    /// True while any permission/form read is actively in flight or awaiting retry backoff
+    /// (bounded by `RESYNC_SETTLE_TIMEOUT` so transient failures do not
     /// settle reconciliation before a retry can restore a pending request).
     pub fn has_active_reads(&self) -> bool {
         matches!(self.pacer, BgPacer::InFlight(_))
-            || self.sessions.values().any(|s| {
-                matches!(
-                    s,
-                    SessionRead::InFlight { .. }
-                        | SessionRead::Queued { .. }
-                        | SessionRead::Retry { .. }
-                )
-            })
+            || self
+                .sessions
+                .values()
+                .any(|s| matches!(s, SessionRead::InFlight { .. } | SessionRead::Retry { .. }))
     }
 
     pub fn current_epoch(&self) -> u64 {
@@ -260,10 +229,6 @@ impl RequestReads {
 
     pub fn reset_epoch(&self) -> u64 {
         self.reset_epoch
-    }
-
-    pub fn is_settled(&self, id: &str) -> bool {
-        matches!(self.get_ref(id, None), Some(SessionRead::Read | SessionRead::Retry { .. }))
     }
 
     pub fn is_global_read_or_active(&self, directory: Option<&str>) -> bool {
@@ -278,18 +243,14 @@ impl RequestReads {
         }
     }
 
-    /// True iff the background pacer can dispatch now AND either a retry backoff deadline is due
-    /// or a queued background read was waiting out a pacer pause.
+    /// True iff a retry is due and the background pacer can dispatch it now.
     pub fn has_due_timer(&self, now: f64) -> bool {
         if !self.pacer_open(now) {
             return false;
         }
-        let pause_due = matches!(self.pacer, BgPacer::Pause { .. });
-        self.sessions.values().any(|s| match *s {
-            SessionRead::Retry { at, .. } => at <= now + 1e-9,
-            SessionRead::Queued { .. } => pause_due,
-            SessionRead::InFlight { .. } | SessionRead::Read => false,
-        })
+        self.sessions
+            .values()
+            .any(|s| matches!(*s, SessionRead::Retry { at, .. } if at <= now + 1e-9))
     }
 
     /// Earliest future retry backoff or pacer pause deadline (`None` when no future timer can
@@ -304,23 +265,16 @@ impl RequestReads {
             BgPacer::Pause { until } => Some(until),
             BgPacer::Idle | BgPacer::InFlight(_) => None,
         };
-        let mut earliest: Option<f64> = None;
-        let mut has_queued = false;
-        for s in self.sessions.values() {
-            match *s {
-                SessionRead::Queued { .. } => has_queued = true,
-                SessionRead::Retry { at, .. } if at <= now + 1e-9 => has_queued = true,
+        self.sessions
+            .values()
+            .filter_map(|s| match *s {
                 SessionRead::Retry { at, .. } => {
-                    let due = pause_until.map_or(at, |until| at.max(until));
-                    earliest = Some(earliest.map_or(due, |e| e.min(due)));
+                    Some(pause_until.map_or(at, |until| at.max(until)))
                 }
-                SessionRead::InFlight { .. } | SessionRead::Read => {}
-            }
-        }
-        if has_queued && let Some(until) = pause_until {
-            earliest = Some(earliest.map_or(until, |e| e.min(until)));
-        }
-        earliest
+                _ => None,
+            })
+            .filter(|at| *at > now + 1e-9)
+            .min_by(f64::total_cmp)
     }
 
     pub fn sync_wake(&self, app_now: f64, want_at: Option<f64>, tx: &mut Tx) {
@@ -343,8 +297,7 @@ impl RequestReads {
         }
     }
 
-    /// Stamps an SSE `permission.asked` / `form.created` arrival after every already-dispatched
-    /// fetch epoch so an in-flight GET cannot prune the live request.
+    /// Stamps SSE arrivals for post-gap alerts when the baseline omitted some requests.
     pub fn note_sse(&mut self, request_id: &str) {
         let ep = self.next_epoch();
         self.sse_seen.insert(request_id.to_owned(), ep);
@@ -384,9 +337,6 @@ impl RequestReads {
         self.sessions.retain(|ReadKey(sid, _), st| {
             sid == "global" || !matches!(st, SessionRead::Read) || keep_session(sid)
         });
-        if self.sessions.len() != sess_before {
-            self.poll_stamp.set(None);
-        }
         shrink_map(&mut self.sse_seen);
         shrink_map(&mut self.sessions);
         self.sse_seen.len() != sse_before || self.sessions.len() != sess_before
@@ -438,7 +388,6 @@ impl RequestReads {
                     let attempts = match *slot {
                         SessionRead::Read | SessionRead::InFlight { .. } => return Vec::new(),
                         SessionRead::Retry { attempts, .. } => attempts,
-                        SessionRead::Queued { .. } => 0,
                     };
                     self.epoch += 1;
                     let epoch = self.epoch;
@@ -451,59 +400,11 @@ impl RequestReads {
                 self.sessions.insert(key, SessionRead::InFlight { epoch, attempts: 0 });
                 vec![ReadEffect::Fetch { session, directory, epoch }]
             }
-            ReadEvent::Reread { session, directory } => {
-                let directory = normalize_dir_owned(&session, directory);
-                if let Some(slot) = get_mut_ref(&mut self.sessions, &session, directory.as_deref()) {
-                    let attempts = match *slot {
-                        SessionRead::Retry { attempts, .. } => attempts,
-                        _ => 0,
-                    };
-                    self.epoch += 1;
-                    let epoch = self.epoch;
-                    *slot = SessionRead::InFlight { epoch, attempts };
-                    return vec![ReadEffect::Fetch { session, directory, epoch }];
-                }
-                let epoch = self.next_epoch();
-                let key = ReadKey(session, directory);
-                let ReadKey(session, directory) = key.clone();
-                self.sessions.insert(key, SessionRead::InFlight { epoch, attempts: 0 });
-                vec![ReadEffect::Fetch { session, directory, epoch }]
-            }
-            ReadEvent::SyncTabs { keys, now } => {
-                // `usize::MAX` cannot be a `Vec<ReadKey>` index (and is clamped below), so marking
-                // prior `Queued` entries in place avoids `O(|sessions| * |keys|)` scans.
-                const STALE_RANK: usize = usize::MAX;
-                let mut had_queued = false;
-                for state in self.sessions.values_mut() {
-                    if let SessionRead::Queued { rank } = state {
-                        *rank = STALE_RANK;
-                        had_queued = true;
-                    }
-                }
-                for (rank, key) in keys.into_iter().enumerate() {
-                    let rank = rank.min(STALE_RANK - 1);
-                    match self.sessions.entry(key) {
-                        Entry::Occupied(mut e) => {
-                            if let SessionRead::Queued { rank: cur } = e.get_mut() {
-                                *cur = rank;
-                            }
-                        }
-                        Entry::Vacant(v) => {
-                            v.insert(SessionRead::Queued { rank });
-                        }
-                    }
-                }
-                if had_queued {
-                    let before = self.sessions.len();
-                    self.sessions.retain(|_, state| !matches!(state, SessionRead::Queued { rank: STALE_RANK }));
-                    if self.sessions.len() < before {
-                        shrink_map(&mut self.sessions);
-                    }
-                }
+            ReadEvent::RetryDue { now } => {
                 let pacer_open = self.pacer_open(now);
                 let mut effects = Vec::new();
                 if pacer_open {
-                    let due_retry = self
+                    let next_pick = self
                         .sessions
                         .iter()
                         .filter_map(|(k, s)| match *s {
@@ -511,19 +412,7 @@ impl RequestReads {
                             _ => None,
                         })
                         .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)))
-                        .map(|(_, k, a)| (k, a));
-                    let next_pick = due_retry
-                        .or_else(|| {
-                            self.sessions
-                                .iter()
-                                .filter_map(|(k, s)| match *s {
-                                    SessionRead::Queued { rank } => Some((rank, k)),
-                                    _ => None,
-                                })
-                                .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
-                                .map(|(_, k)| (k, 0))
-                        })
-                        .map(|(k, attempts)| (k.clone(), attempts));
+                        .map(|(_, k, a)| (k.clone(), a));
                     if let Some((key, attempts)) = next_pick {
                         let epoch = self.next_epoch();
                         if let Some(slot) = self.sessions.get_mut(&key) {
@@ -570,7 +459,6 @@ impl RequestReads {
                 self.sse_seen.clear();
                 shrink_map(&mut self.sse_seen);
                 self.pacer = BgPacer::Idle;
-                self.poll_stamp.set(None);
                 self.reset_epoch = self.next_epoch();
                 Vec::new()
             }

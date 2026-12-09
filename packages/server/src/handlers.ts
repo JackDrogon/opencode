@@ -1,4 +1,4 @@
-import { Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { GenerateHandler } from "./handlers/generate"
 import { VoiceHandler } from "./handlers/voice"
 import { MessageHandler } from "./handlers/message"
@@ -31,6 +31,7 @@ import { ProjectHandler } from "./handlers/project"
 import { WorktreeHandler } from "./handlers/worktree"
 import { VcsHandler } from "./handlers/vcs"
 import { EventFeed } from "./event-feed"
+import { pendingInteractions } from "./pending-interactions"
 import { SpaceStore } from "./space-store"
 import { MigrationHandler } from "./handlers/migration"
 import { ConfigHandler } from "./handlers/config"
@@ -61,7 +62,7 @@ export const handlers = Layer.mergeAll(
   CommandHandler,
   SkillHandler,
   RpcHandler,
-  EventHandler.pipe(Layer.provide(EventFeed.layer(SpaceStore.extension))),
+  EventHandler.pipe(Layer.provide(EventFeed.layer(Effect.all([SpaceStore.extension, pendingInteractions])))),
   PtyHandler,
   PersistentPtyHandler,
   ShellHandler,

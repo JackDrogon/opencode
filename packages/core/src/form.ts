@@ -187,12 +187,16 @@ export const layer = Layer.effect(
           const invalid = validateAnswer(entry.form.fields, input.answer)
           if (invalid) return yield* new InvalidAnswerError({ id: input.id, message: invalid })
           const next: TerminalState = { status: "answered", answer: input.answer }
-          yield* bus.publish(Form.Event.Replied, {
-            id: input.id,
-            sessionID: entry.form.sessionID,
-            answer: input.answer,
-          })
+          // Settled before the event, and pending again if publishing fails: event streams replay `list()` after
+          // registering for live events, so a form still pending there would be replayed after its reply.
           yield* Cache.set(forms, input.id, { ...entry, state: next })
+          yield* bus
+            .publish(Form.Event.Replied, {
+              id: input.id,
+              sessionID: entry.form.sessionID,
+              answer: input.answer,
+            })
+            .pipe(Effect.onError(() => Cache.set(forms, input.id, entry)))
           yield* Deferred.succeed(entry.deferred, next)
         }),
       ),
@@ -207,8 +211,11 @@ export const layer = Layer.effect(
             status: "cancelled",
             ...(options?.message === undefined ? {} : { message: options.message }),
           }
-          yield* bus.publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID })
+          // Settled first, as in `reply`.
           yield* Cache.set(forms, id, { ...entry, state: next })
+          yield* bus
+            .publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID })
+            .pipe(Effect.onError(() => Cache.set(forms, id, entry)))
           yield* Deferred.succeed(entry.deferred, next)
         }),
       ),

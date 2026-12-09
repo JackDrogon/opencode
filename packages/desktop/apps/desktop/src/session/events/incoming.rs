@@ -660,38 +660,23 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 }
             }
         }
-        Incoming::Pending { session, directory, epoch, permissions, forms } => {
-            if s.request_reads.is_stale(&session, directory.as_deref(), epoch) {
-                return false;
-            }
-            let is_not_found = |e: &opencode_kit::wire_error::WireError| {
-                matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. })
-            };
-            let perm_failed = matches!(&permissions, Err(e) if !is_not_found(e));
-            let form_failed = matches!(&forms, Err(e) if !is_not_found(e));
-            let any_failed = perm_failed || form_failed;
-            s.settle_pending(&session, directory.as_deref(), epoch, any_failed, tx);
-            let mut changed = false;
-            // Sync permissions and forms independently: a transient HTTP error on either endpoint
-            // never prunes cached items, and a delayed GET never deletes a request that arrived
-            // over SSE after `epoch` was stamped (`data.ts:2132,2182`).
-            if let Ok(items) = permissions {
-                changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, false, items);
-            }
-            if let Ok(items) = forms {
-                changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, true, items);
-            }
-            resync::on_pending_landed(s, epoch, tx);
-            return changed;
+        Incoming::Pending {
+            read,
+            permissions,
+            forms,
+        } => {
+            return resync::land_pending(s, read, permissions, forms, tx);
         }
         // Only the stream sends this in the app (`windows::peer::heard`); a test's or the fuzz
         // link's inbox gets the same resync.
         Incoming::Reconnected => {
+            s.reset_pending_replay();
             reconnect::arm_stream_gaps(s);
             s.resync_shared();
             return message(s, Incoming::Reconnected, tx);
         }
         Incoming::Opened => {
+            s.reset_pending_replay();
             reconnect::request_active(s, false);
             reconnect::request_shared(s, false);
             return message(s, Incoming::Opened, tx);

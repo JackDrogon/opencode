@@ -354,4 +354,27 @@ describe("Form", () => {
       expect(yield* service.state(formID)).toEqual({ status: "answered", answer: { name: "Ava" } })
     }),
   )
+
+  // Event streams replay list() after registering for live events: a reply announced while its form is still listed
+  // would let a stream opening in between replay the settled form after the reply.
+  it.effect("drops a form from list() before announcing its reply or cancellation", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      const listed: string[][] = []
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Form.Event.Replied.type || event.type === Form.Event.Cancelled.type
+          ? service.list().pipe(Effect.map((forms) => void listed.push(forms.map((form) => form.id))))
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const other = Form.ID.create("frm_other")
+      yield* service.create(input)
+      yield* service.create({ ...input, id: other })
+
+      yield* service.reply({ id: formID, answer: { name: "Ava" } })
+      yield* service.cancel(other)
+      expect(listed).toEqual([[other], []])
+    }),
+  )
 })

@@ -269,16 +269,22 @@ const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
         )
 
+    // A waiter that stops before an answer (an interrupted run) withdraws its request, so event-driven clients
+    // see it settle; an answered or already-claimed request is gone and this does nothing.
+    const withdraw = (item: Pending) =>
+      Effect.suspend(() => {
+        item.over = true
+        return claim(item) ? announce(item, "reject") : Effect.void
+      })
+
     const close = Effect.gen(function* () {
       closed = true
-      const exits = yield* Effect.forEach(Array.from(pending.values()), (item) => {
-        if (!claim(item)) return Effect.succeed(Exit.void)
-        return announce(item, "reject").pipe(
-          Effect.asVoid,
-          Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())),
-          Effect.exit,
-        )
-      })
+      // Claim and settle every waiter before publishing any rejection so `list()` is empty immediately,
+      // concurrent `reply()` calls cannot approve another request while an earlier rejection is in flight,
+      // and a listener waiting on another waiter cannot deadlock.
+      const items = Array.from(pending.values()).filter(claim)
+      yield* Effect.forEach(items, (item) => Deferred.fail(item.deferred, new CancelledError()), { discard: true })
+      const exits = yield* Effect.forEach(items, (item) => announce(item, "reject").pipe(Effect.asVoid, Effect.exit))
       const failed = exits.find(Exit.isFailure)
       if (failed) return yield* Effect.failCause(failed.cause)
     }).pipe(Effect.uninterruptible)
@@ -464,7 +470,7 @@ const layer = Layer.effect(
               // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
               // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
               Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
-              Effect.ensuring(stop(item)),
+              Effect.ensuring(withdraw(item)),
             )
           }),
         )
