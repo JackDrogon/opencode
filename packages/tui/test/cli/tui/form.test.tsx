@@ -5,7 +5,7 @@ import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import path from "node:path"
-import { onMount, Show } from "solid-js"
+import { Show } from "solid-js"
 import { CommandPaletteDialog } from "../../../src/component/command-palette"
 import { DialogSessionRename } from "../../../src/component/dialog-session-rename"
 import { DataProvider, useData, type FormWithLocation } from "../../../src/context/data"
@@ -20,13 +20,15 @@ import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
 import { createApi, createEventStream, createFetch, directory, json } from "../../fixture/tui-client"
 
+type FormEventFields = Extract<OpenCodeEvent, { type: "form.created" }>["data"]["form"]["fields"]
+
 async function mountForm(
   root: string,
   width = 80,
-  fields?: FormWithLocation["fields"],
+  fields?: FormEventFields,
   height = 20,
   clipboardText?: string,
-  response?: { reply?: 404 | 409; cancel?: 404 | 409; syncFailure?: boolean },
+  response?: { reply?: 404 | 409; cancel?: 404 | 409 },
 ) {
   const state = path.join(root, "state")
   await mkdir(state, { recursive: true })
@@ -34,7 +36,6 @@ async function mountForm(
   const replies: unknown[] = []
   const cancellations: unknown[] = []
   const copied: string[] = []
-  let terminal = false
   let formLists = 0
   const events = createEventStream()
   const config = createTuiResolvedConfig()
@@ -51,9 +52,16 @@ async function mountForm(
       },
     ],
   } satisfies FormWithLocation
-  const failure = (status: 404 | 409) => {
-    terminal = true
-    return json(
+  if (response)
+    events.emit({
+      id: "evt_form_created",
+      created: 0,
+      location: { directory },
+      type: "form.created",
+      data: { form },
+    })
+  const failure = (status: 404 | 409) =>
+    json(
       {
         _tag: status === 404 ? "FormNotFoundError" : "FormAlreadySettledError",
         id: form.id,
@@ -61,12 +69,8 @@ async function mountForm(
       },
       { status },
     )
-  }
   const transport = createFetch((url, request) => {
-    if (url.pathname === "/api/session/ses_test/form" && request.method === "GET")
-      return response?.syncFailure && formLists++ > 0
-        ? json({ message: "Could not refresh forms" }, { status: 500 })
-        : json({ data: terminal ? [] : [form] })
+    if (url.pathname === "/api/session/ses_test/form" && request.method === "GET") formLists++
     if (url.pathname === "/api/session/ses_test/form/frm_test/reply")
       return request.json().then((answer) => {
         replies.push(answer)
@@ -81,7 +85,6 @@ async function mountForm(
 
   function CurrentForm() {
     const data = useData()
-    onMount(() => void data.session.form.sync(form.sessionID))
     return (
       <Show when={data.session.form.list(form.sessionID)?.[0]} keyed fallback={<text>Composer ready</text>}>
         {(current) => <FormPrompt form={current} />}
@@ -128,10 +131,10 @@ async function mountForm(
   const app = await testRender(() => <Harness />, { width, height, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   app.renderer.start()
   await app.waitForFrame((frame) => frame.includes("Authorization required"))
-  return { app, cancellations, copied, replies }
+  return { app, cancellations, copied, replies, formLists: () => formLists }
 }
 
-function mountRecoveringForm(root: string, response: { reply?: 404 | 409; cancel?: 404 | 409; syncFailure?: boolean }) {
+function mountRecoveringForm(root: string, response: { reply?: 404 | 409; cancel?: 404 | 409 }) {
   return mountForm(
     root,
     80,
@@ -142,19 +145,6 @@ function mountRecoveringForm(root: string, response: { reply?: 404 | 409; cancel
   )
 }
 
-test("restores the composer when terminal-form revalidation fails", async () => {
-  await using tmp = await tmpdir()
-  const prompt = await mountRecoveringForm(tmp.path, { reply: 404, syncFailure: true })
-  try {
-    prompt.app.mockInput.pressEnter()
-    await prompt.app.waitForFrame((frame) => frame.includes("Composer ready"))
-
-    expect(prompt.replies).toHaveLength(1)
-  } finally {
-    prompt.app.renderer.destroy()
-  }
-})
-
 for (const status of [404] as const) {
   test(`restores the composer after a terminal ${status} reply`, async () => {
     await using tmp = await tmpdir()
@@ -164,6 +154,7 @@ for (const status of [404] as const) {
       await prompt.app.waitForFrame((frame) => frame.includes("Composer ready"))
 
       expect(prompt.replies).toHaveLength(1)
+      expect(prompt.formLists()).toBe(0)
       expect(prompt.app.captureCharFrame()).not.toContain("Form not found")
       expect(prompt.app.captureCharFrame()).not.toContain("Form already settled")
     } finally {
@@ -179,6 +170,7 @@ for (const status of [404] as const) {
       await prompt.app.waitForFrame((frame) => frame.includes("Composer ready"))
 
       expect(prompt.cancellations).toHaveLength(1)
+      expect(prompt.formLists()).toBe(0)
       expect(prompt.app.captureCharFrame()).not.toContain("Form not found")
       expect(prompt.app.captureCharFrame()).not.toContain("Form already settled")
     } finally {
@@ -757,7 +749,6 @@ async function mountDialogForm(root: string) {
         renames.push(body)
         return new Response(null, { status: 204 })
       })
-    if (url.pathname === "/api/session/ses_test/form" && request.method === "GET") return json({ data: [] })
     if (url.pathname === `/api/session/ses_test/form/${formID}/reply`)
       return request.json().then((answer) => {
         replies.push(answer)
@@ -787,7 +778,6 @@ async function mountDialogForm(root: string) {
   function Scene() {
     const data = useData()
     dialog = useDialog()
-    onMount(() => void data.session.form.sync("ses_test"))
     return (
       <box height="100%" justifyContent="flex-end">
         <Show when={data.session.form.list("ses_test")?.[0]} keyed fallback={<text>Composer ready</text>}>
@@ -822,7 +812,7 @@ async function mountDialogForm(root: string) {
   app.renderer.start()
   await app.waitForFrame((frame) => frame.includes("Composer ready"))
 
-  const ask = (fields: Extract<OpenCodeEvent, { type: "form.created" }>["data"]["form"]["fields"]) =>
+  const ask = (fields: FormEventFields) =>
     events.emit({
       id: "evt_form_created",
       created: 1,

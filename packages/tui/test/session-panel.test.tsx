@@ -642,9 +642,6 @@ async function createSessionFixture(
           cursor: {},
         })
       if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
-      if (url.pathname === `/api/session/${session.id}/permission`)
-        return json({ data: input.permission ? [permission] : [] })
-      if (url.pathname === `/api/session/${session.id}/form`) return json({ data: input.form ? [form] : [] })
       if (url.pathname === `/api/session/${session.id}/prompt`) {
         requests.prompt.push(await request.json())
         return json({ data: {} })
@@ -660,6 +657,22 @@ async function createSessionFixture(
       return undefined
     },
   })
+  if (input.permission)
+    setup.events.emit({
+      id: `evt_${permission.id}`,
+      created: 1,
+      type: "permission.asked",
+      location: session.location,
+      data: permission,
+    })
+  if (input.form)
+    setup.events.emit({
+      id: `evt_${form.id}`,
+      created: 1,
+      type: "form.created",
+      location: session.location,
+      data: { form },
+    })
   return { ...setup, requests, form }
 }
 

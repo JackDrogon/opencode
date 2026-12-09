@@ -61,6 +61,49 @@ const plain: LocationServiceMap.PrivateBuild = (ref, _key, resolved) => Instance
 const boot = (layer: Layer.Layer<Instance.Services, Instance.Error>) => Effect.scoped(Layer.build(layer))
 
 describe("location services", () => {
+  it.live("retains only finished builds, including a private instance once it finishes", () =>
+    Effect.gen(function* () {
+      const ref = yield* locationAt()
+      const fixture = host()
+      const locations = Context.get(yield* Layer.build(fixture.layer), LocationServiceMap.Service)
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const privates = yield* register(locations, (at, key, resolved) =>
+        Layer.unwrap(
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(plain(at, key, resolved)),
+          ),
+        ),
+      )
+      const defaultContext = yield* boot(locations.get(ref))
+      const pending = yield* boot(privates.get(ref, "building")).pipe(Effect.forkScoped)
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+      yield* Deferred.await(started)
+
+      const lifecycle = (context: Context.Context<Instance.Services>) => Context.get(context, LocationLifecycle.Service)
+      const during = yield* locations.builtContexts(ref).pipe(Effect.scoped, Effect.timeout("2 seconds"))
+      expect(during).toHaveLength(1)
+      expect(during.map(lifecycle)[0]).toBe(lifecycle(defaultContext))
+
+      yield* Deferred.succeed(release, undefined)
+      const privateContext = yield* Fiber.join(pending)
+      const scope = yield* Scope.Scope
+      const borrower = yield* Scope.fork(scope)
+      const after = yield* locations.builtContexts(ref).pipe(Scope.provide(borrower))
+      const retained = after.map(lifecycle)
+      expect(retained).toHaveLength(2)
+      expect(retained).toContain(lifecycle(defaultContext))
+      expect(retained).toContain(lifecycle(privateContext))
+
+      yield* locations.invalidate(ref)
+      expect(yield* Effect.scoped(locations.builtContexts(ref))).toEqual([])
+      expect(fixture.state).toEqual({ opened: 2, closed: 0 })
+      yield* Scope.close(borrower, Exit.void)
+      expect(fixture.state).toEqual({ opened: 2, closed: 2 })
+    }),
+  )
+
   it.live("closes a Location invalidated while borrowed when the host closes", () =>
     Effect.gen(function* () {
       // Created before the host so its cleanup runs after the host closes.

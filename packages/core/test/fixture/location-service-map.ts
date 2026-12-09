@@ -26,6 +26,10 @@ export const makeLocationServiceMap = <R>(
               Effect.catchCause(() => Effect.succeed(Option.none())),
               Effect.map(Option.toArray),
             ),
+          builtContexts: (ref) =>
+            LocationServiceMap.retainBuiltContext(map.rcMap, LocationServiceMap.canonical(ref)).pipe(
+              Effect.map(Option.toArray),
+            ),
           invalidate: (ref) => map.invalidate(LocationServiceMap.canonical(ref)),
           keys,
           has: (ref) => RcMap.has(map.rcMap, LocationServiceMap.canonical(ref)),

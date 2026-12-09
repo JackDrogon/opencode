@@ -41,8 +41,11 @@ function fixture() {
     return {
       data,
       dispose,
+      emit,
       enqueue: (id: string, delivery: "steer" | "queue" = "steer") =>
         emit("session.inbox.enqueued", { inboxID: id, item: { type: "user", delivery, payload: { text: id } } }),
+      park: (id: string) =>
+        emit("session.inbox.enqueued", { inboxID: id, item: { type: "synthetic", delivery: "steer", payload: { text: id } } }),
       deliver: (id: string) => emit("session.inbox.delivered", { inboxID: id }),
       started: () => emit("session.execution.started"),
       settled: (outcome: "succeeded" | "failed" | "interrupted") =>
@@ -77,6 +80,38 @@ test("an idle send is starting from optimistic admission until delivery", async 
     setup.deliver("msg_first")
     expect(setup.status("msg_first")).toBeUndefined()
     expect(setup.data.session.message.get(sessionID, "msg_first")?.type).toBe("user")
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("enumerates only sessions with pending work", async () => {
+  const setup = fixture()
+  try {
+    const pending = setup.data.session.pending
+    await pending.sync("ses_empty")
+    expect(pending.working()).toEqual([])
+    setup.enqueue("msg_first")
+    setup.enqueue("msg_second")
+    expect(pending.working()).toEqual([sessionID])
+    setup.deliver("msg_first")
+    expect(pending.working()).toEqual([sessionID])
+    setup.deliver("msg_second")
+    expect(pending.working()).toEqual([])
+    setup.enqueue("msg_third")
+    expect(pending.working()).toEqual([sessionID])
+    await pending.sync(sessionID)
+    expect(pending.working()).toEqual([])
+    // Parked synthetic context is pending but is not work.
+    setup.park("msg_context")
+    expect(pending.list(sessionID).map((item) => item.id)).toEqual(["msg_context"])
+    expect(pending.working()).toEqual([])
+    setup.enqueue("msg_fourth")
+    expect(pending.working()).toEqual([sessionID])
+    // A deleted session leaves no work behind either.
+    setup.emit("session.deleted")
+    expect(pending.list(sessionID)).toEqual([])
+    expect(pending.working()).toEqual([])
   } finally {
     setup.dispose()
   }

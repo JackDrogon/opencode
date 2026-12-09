@@ -1,11 +1,11 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
-import type { OpenCodeEvent } from "@opencode/client"
+import type { LocationRef, OpenCodeEvent } from "@opencode/client"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Event } from "@opencode/schema/event"
 import { Expected } from "../../../../core/test/lib/session-message"
-import { createEffect, onMount, type ParentProps } from "solid-js"
+import { createEffect, createMemo, onMount, type ParentProps } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
 import { ClientProvider, useClient } from "../../../src/context/client"
 import { DataProvider as DataProviderBase, useData } from "../../../src/context/data"
@@ -790,6 +790,8 @@ test("reconnects the event stream and resyncs active data", async () => {
   const requests = { active: 0, event: 0, message: 0, model: 0 }
   let resolveActive!: (response: Response) => void
   let resolveMessages!: (response: Response) => void
+  let active!: () => string[]
+  let activeReads = 0
   const calls = createFetch((url) => {
     if (url.pathname === "/api/event") {
       requests.event++
@@ -840,6 +842,10 @@ test("reconnects the event stream and resyncs active data", async () => {
   function Probe() {
     data = useData()
     client = useClient()
+    active = createMemo(() => {
+      activeReads++
+      return data.session.active()
+    })
     return <box />
   }
 
@@ -858,6 +864,7 @@ test("reconnects the event stream and resyncs active data", async () => {
   try {
     await wait(() => data.location.model.list()?.[0]?.id === "model-1")
     await wait(() => data.session.status("session-stale") === "running")
+    expect(active()).toEqual(["session-stale"])
     await data.session.message.sync("session-stale")
     expect(data.session.message.get("session-stale", "message-stale")?.id).toBe("message-stale")
     expect(client.connection.status()).toBe("connected")
@@ -869,7 +876,9 @@ test("reconnects the event stream and resyncs active data", async () => {
     expect(client.connection.error()).toBe("Event stream disconnected")
 
     await wait(() => requests.active === 2 && client.connection.status() === "connected")
-    resolveActive(json({ data: { "session-new": { type: "running" } } }))
+    data.session.setStatus("session-stale", "idle")
+    expect(active()).toEqual([])
+    resolveActive(json({ data: { "session-new": { type: "running" }, "session-stale": { type: "running" } } }))
     void data.session.message.sync("session-stale")
 
     await wait(() => data.location.model.list()?.[0]?.id === "model-2")
@@ -885,6 +894,12 @@ test("reconnects the event stream and resyncs active data", async () => {
     await wait(() => data.session.message.get("session-stale", "message-fresh") !== undefined)
     expect(data.session.message.get("session-stale", "message-stale")).toBeUndefined()
     await wait(() => data.session.status("session-new") === "running")
+    expect(active()).toEqual(["session-new"])
+    expect(data.session.status("session-stale")).toBe("idle")
+    const reads = activeReads
+    data.session.setStatus("session-never-started", "idle")
+    expect(active()).toEqual(["session-new"])
+    expect(activeReads).toBe(reads)
     expect(requests.event).toBe(2)
     expect(requests.message).toBe(2)
     expect(client.connection.status()).toBe("connected")
@@ -2482,35 +2497,46 @@ test("adds and dismisses permission requests from live events", async () => {
       type: "permission.replied",
       data: { sessionID: "ses_1", requestID: "per_2", reply: "reject" },
     })
-    await wait(() => data.session.permission.list("ses_1")?.length === 0)
+    await wait(() => !data.session.permission.list("ses_1")?.length)
+    expect(data.session.permission.list("ses_1")).toBeUndefined()
+    expect(data.session.permission.sessions()).toEqual([])
   } finally {
     app.renderer.destroy()
   }
 })
 
-test("reconciles active session permissions when the event stream reconnects", async () => {
+test("clears requests on reconnect and rebuilds them from replayed events", async () => {
   const events = createEventStream()
-  let requests = [
-    { id: "per_old", sessionID: "ses_active", action: "read", resources: ["old.txt"] },
-    { id: "per_keep", sessionID: "ses_active", action: "shell", resources: ["bun test"] },
-  ]
-  let calls = 0
+  const other = { directory: "/tmp/opencode-other", workspaceID: "ws_other" }
+  let connections = 0
+  const reads: string[] = []
   const fetch = createFetch((url) => {
-    if (url.pathname !== "/api/session/ses_active/permission") return
-    calls++
-    return json({ data: requests })
+    if (url.pathname === "/api/session/active") connections++
+    if (url.pathname === "/api/form" || /^\/api\/session\/[^/]+\/(permission|form)$/.test(url.pathname))
+      reads.push(url.pathname)
   }, events)
   let data!: ReturnType<typeof useData>
 
   function Probe() {
     data = useData()
-    const client = useClient()
-    createEffect(() => {
-      if (client.connection.status() !== "connected") return
-      void data.session.permission.sync("ses_active")
-    })
     return <box />
   }
+
+  const permission = (id: string, frame = id) =>
+    emitEvent(events, {
+      id: `evt_${frame}`,
+      created: 0,
+      type: "permission.asked",
+      data: { id, sessionID: "ses_active", action: "read", resources: ["test.txt"] },
+    })
+  const form = (id: string, sessionID: string, location: LocationRef = { directory }, frame = id) =>
+    events.emit({
+      id: `evt_${frame}`,
+      created: 0,
+      type: "form.created",
+      location,
+      data: { form: { id, sessionID, title: "Input requested", fields: formFields } },
+    })
 
   const app = await testRender(() => (
     <TestTuiContexts>
@@ -2525,12 +2551,33 @@ test("reconciles active session permissions when the event stream reconnects", a
   ))
 
   try {
-    await wait(() => data.session.permission.list("ses_active")?.length === 2)
-
-    requests = [{ id: "per_new", sessionID: "ses_active", action: "edit", resources: ["new.txt"] }]
+    permission("per_old")
+    form("frm_old", "ses_active")
+    form("frm_old_global", "global", other)
+    await wait(
+      () =>
+        data.session.permission.list("ses_active")?.[0]?.id === "per_old" &&
+        data.session.form.list("ses_active")?.[0]?.id === "frm_old" &&
+        data.session.form.list("global", other)?.[0]?.id === "frm_old_global",
+    )
     events.disconnect()
 
-    await wait(() => calls === 2 && data.session.permission.list("ses_active")?.[0]?.id === "per_new")
+    await wait(() => connections === 2)
+    expect(data.session.permission.list("ses_active")).toBeUndefined()
+    expect(data.session.form.list("ses_active")).toBeUndefined()
+    expect(data.session.form.list("global", other)).toBeUndefined()
+
+    permission("per_new")
+    permission("per_new", "duplicate_permission")
+    form("frm_new", "ses_active")
+    form("frm_new", "ses_active", { directory }, "duplicate_form")
+    form("frm_new_global", "global", other)
+    await wait(() => data.session.form.list("global", other)?.[0]?.id === "frm_new_global")
+    expect(data.session.permission.list("ses_active")?.map((request) => request.id)).toEqual(["per_new"])
+    expect(data.session.form.list("ses_active")?.map((request) => request.id)).toEqual(["frm_new"])
+    expect(data.session.form.list("global", other)?.[0]?.location).toEqual(other)
+    expect(data.session.form.sessions()).toEqual(["ses_active"])
+    expect(reads).toEqual([])
   } finally {
     app.renderer.destroy()
   }
@@ -2588,7 +2635,9 @@ test("dismisses a permission that expired before its reply", async () => {
     })
 
     expect(replies).toBe(1)
-    expect(data.session.permission.list(request.sessionID)).toEqual([])
+    expect(data.session.permission.list(request.sessionID)).toBeUndefined()
+    await data.session.permission.sync(request.sessionID)
+    expect(data.session.permission.list(request.sessionID)).toBeUndefined()
   } finally {
     app.renderer.destroy()
   }
@@ -2645,7 +2694,8 @@ test("adds, dismisses, and refreshes form requests", async () => {
       type: "form.replied",
       data: { sessionID: "ses_1", id: "frm_1", answer: {} },
     })
-    await wait(() => data.session.form.list("ses_1")?.length === 0)
+    await wait(() => !data.session.form.list("ses_1")?.length)
+    expect(data.session.form.list("ses_1")).toBeUndefined()
 
     emitEvent(events, {
       id: "evt_form_created_2",
@@ -2659,10 +2709,13 @@ test("adds, dismisses, and refreshes form requests", async () => {
       type: "form.cancelled",
       data: { sessionID: "ses_1", id: "frm_2" },
     })
-    await wait(() => data.session.form.list("ses_1")?.length === 0)
+    await wait(() => !data.session.form.list("ses_1")?.length)
+    expect(data.session.form.list("ses_1")).toBeUndefined()
 
     await data.session.form.sync("ses_1")
     expect(data.session.form.list("ses_1")?.map((form) => form.id)).toEqual(["frm_remote"])
+    await data.session.form.sync("ses_empty")
+    expect(data.session.form.list("ses_empty")).toBeUndefined()
   } finally {
     app.renderer.destroy()
   }
@@ -2757,11 +2810,9 @@ test("syncs global forms once for each requested location", async () => {
     })
   }, events)
   let data!: ReturnType<typeof useData>
-  let client!: ReturnType<typeof useClient>
 
   function Probe() {
     data = useData()
-    client = useClient()
     return <box />
   }
 
@@ -2778,149 +2829,18 @@ test("syncs global forms once for each requested location", async () => {
   ))
 
   try {
-    await wait(() => client.connection.status() === "connected" && requests.length > 0)
-    requests.length = 0
-
+    await data.session.form.sync("global", { directory })
     await data.session.form.sync("global", { directory })
     await data.session.form.sync("global", other)
 
-    expect(requests).toHaveLength(1)
-    expect(requests[0]?.searchParams.get("location[directory]")).toBe(other.directory)
-    expect(requests[0]?.searchParams.has("location[workspace]")).toBe(false)
+    expect(requests.map((url) => url.searchParams.get("location[directory]"))).toEqual([directory, other.directory])
+    expect(requests[1]?.searchParams.has("location[workspace]")).toBe(false)
     expect(data.session.form.list("global", other)?.map((form) => form.id)).toEqual(["frm_other"])
     expect(data.session.form.list("global", { directory })?.map((form) => form.id)).toEqual(["frm_default"])
 
     data.session.form.invalidate("global", other)
     await data.session.form.sync("global", other)
-    expect(requests).toHaveLength(2)
-  } finally {
-    app.renderer.destroy()
-  }
-})
-
-test("resyncs global forms only for the active location after reconnect", async () => {
-  const events = createEventStream()
-  const requests: URL[] = []
-  const counts = new Map<string, number>()
-  const home = { directory: process.cwd() }
-  const other = { directory: "/tmp/opencode-other" }
-  const calls = createFetch((url) => {
-    if (url.pathname === "/api/location")
-      return json({ ...home, project: { id: "proj_test", directory: home.directory } })
-    if (url.pathname === "/api/session")
-      return json({
-        data: [
-          { id: "ses_default", title: "Default", location: home, time: { created: 0, updated: 0 } },
-          { id: "ses_other_1", title: "Other one", location: other, time: { created: 0, updated: 0 } },
-          { id: "ses_other_2", title: "Other two", location: other, time: { created: 0, updated: 0 } },
-        ],
-        cursor: {},
-      })
-    if (url.pathname !== "/api/form") return
-    requests.push(url)
-    const requestedDirectory = url.searchParams.get("location[directory]") ?? home.directory
-    const count = (counts.get(requestedDirectory) ?? 0) + 1
-    counts.set(requestedDirectory, count)
-    return json({
-      location: {
-        directory: requestedDirectory,
-        project: { id: "proj_test", directory: requestedDirectory },
-      },
-      data: [
-        {
-          id: `frm_${requestedDirectory === other.directory ? "other" : "default"}_${count}`,
-          sessionID: "global",
-          title: "Input requested",
-          fields: formFields,
-        },
-      ],
-    })
-  }, events)
-  let data!: ReturnType<typeof useData>
-
-  function Probe() {
-    data = useData()
-    return <box />
-  }
-
-  const app = await testRender(() => (
-    <TestTuiContexts>
-      <ClientProvider api={createApi(calls.fetch)}>
-        <ProjectProvider>
-          <DataProvider>
-            <Probe />
-          </DataProvider>
-        </ProjectProvider>
-      </ClientProvider>
-    </TestTuiContexts>
-  ))
-
-  try {
-    await wait(() => data.session.form.list("global", home)?.[0]?.id === "frm_default_1")
-    await data.session.form.sync("global", other)
-    expect(data.session.form.list("global", other)?.[0]?.id).toBe("frm_other_1")
-    expect(requests).toHaveLength(2)
-    requests.length = 0
-
-    events.disconnect()
-
-    await wait(() => data.session.form.list("global", home)?.[0]?.id === "frm_default_2")
-    expect(data.session.form.list("global", other)?.[0]?.id).toBe("frm_other_1")
-    expect(requests).toHaveLength(1)
-    expect(requests.map((url) => url.searchParams.get("location[directory]") ?? directory)).toEqual([home.directory])
-  } finally {
-    app.renderer.destroy()
-  }
-})
-
-test("reconciles active session forms when the event stream reconnects", async () => {
-  const events = createEventStream()
-  let requests = [
-    { id: "frm_old", sessionID: "ses_active", title: "Input requested", fields: formFields },
-    {
-      id: "frm_keep",
-      sessionID: "ses_active",
-      title: "Input requested",
-      fields: [{ key: "authorization", type: "external" as const, url: "https://example.com" }],
-    },
-  ]
-  let calls = 0
-  const fetch = createFetch((url) => {
-    if (url.pathname !== "/api/session/ses_active/form") return
-    calls++
-    return json({ data: requests })
-  }, events)
-  let data!: ReturnType<typeof useData>
-
-  function Probe() {
-    data = useData()
-    const client = useClient()
-    createEffect(() => {
-      if (client.connection.status() !== "connected") return
-      void data.session.form.sync("ses_active")
-    })
-    return <box />
-  }
-
-  const app = await testRender(() => (
-    <TestTuiContexts>
-      <ClientProvider api={createApi(fetch.fetch)} reconnectDelay={10}>
-        <ProjectProvider>
-          <DataProvider>
-            <Probe />
-          </DataProvider>
-        </ProjectProvider>
-      </ClientProvider>
-    </TestTuiContexts>
-  ))
-
-  try {
-    await wait(() => data.session.form.list("ses_active")?.length === 2)
-
-    requests = [{ id: "frm_new", sessionID: "ses_active", title: "Input requested", fields: formFields }]
-    events.disconnect()
-
-    await wait(() => calls === 2 && data.session.form.list("ses_active")?.[0]?.id === "frm_new")
+    expect(requests).toHaveLength(3)
   } finally {
     app.renderer.destroy()
   }

@@ -176,10 +176,6 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions: 
   createEffect(() => {
     const knownRoots = new Set(props.sessions.map((session) => session.id))
     const active = data.session.active()
-    active.forEach((id) => {
-      void data.session.permission.sync(id).catch(() => undefined)
-      void data.session.form.sync(id).catch(() => undefined)
-    })
     new Set(
       [
         ...data.session.permission.sessions(),
@@ -213,10 +209,7 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions: 
           ? `${name} · ${basename}`
           : name || basename
       const state = attention(session.id)
-      const running =
-        !state &&
-        (data.session.status(session.id) === "running" ||
-          data.session.family(session.id).some((id) => data.session.status(id) === "running"))
+      const running = !state && sessionTabs.running(session.id)
       return {
         title: withTimestampedFallback(session),
         searchText: `${session.id} ${session.location.directory}`,

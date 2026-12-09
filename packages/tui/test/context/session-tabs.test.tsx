@@ -1,9 +1,10 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
 import path from "path"
+import { createMemo, createRoot } from "solid-js"
 import { ConfigProvider, useConfig } from "../../src/config"
 import { ClientProvider, useClient } from "../../src/context/client"
 import { DataProvider, useData } from "../../src/context/data"
@@ -624,6 +625,64 @@ test("distinguishes family questions and permissions without clearing them on se
     })
     await wait(() => setup.tabs.status("root").attention === false)
   } finally {
+    await setup.destroy()
+  }
+})
+
+test("reacts to a request without reading the idle members of a large family", async () => {
+  const child = "child-1999"
+  const setup = await renderSessionTabs("root", {
+    home: true,
+    persisted: ["root"],
+    sessionParents: Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`child-${index}`, "root"])),
+  })
+  const family = spyOn(setup.data.session, "family")
+  const pending = spyOn(setup.data.session.pending, "list")
+  const form = spyOn(setup.data.session.form, "list")
+  const reading = createRoot((dispose) => ({
+    status: createMemo(() => setup.tabs.status("root")),
+    dispose,
+  }))
+  try {
+    await wait(() => setup.data.session.family("root").length === 2_001)
+    // Idle members holding parked synthetic context are not busy and must not be re-read either.
+    const park = (index: number, inboxID: string) =>
+      setup.emit({
+        id: `evt_${inboxID}`,
+        created: 1,
+        type: "session.inbox.enqueued",
+        durable: { aggregateID: `child-${index}`, seq: 0, version: 1 },
+        data: {
+          sessionID: `child-${index}`,
+          inboxID,
+          item: { type: "synthetic", payload: { text: "shell output" }, delivery: "steer" },
+        },
+      })
+    for (let index = 0; index < 100; index++) park(index, `msg_parked_${index}`)
+    await wait(() => setup.data.session.pending.list("child-99").length === 1)
+    expect(reading.status()).toMatchObject({ attention: false, busy: false })
+    family.mockClear()
+    pending.mockClear()
+    form.mockClear()
+
+    setup.emit({
+      id: "evt_large_family_permission",
+      created: 1,
+      type: "permission.asked",
+      data: { id: "per_child", sessionID: child, action: "read", resources: ["test.txt"] },
+    })
+    await wait(() => reading.status().attention === "permission")
+    expect(reading.status().busy).toBe(false)
+    // More parked context on one member changes no root's state, so nothing is re-read.
+    park(0, "msg_parked_again")
+    await wait(() => setup.data.session.pending.list("child-0").length === 2)
+    expect(reading.status().busy).toBe(false)
+    expect(family).toHaveBeenCalledTimes(0)
+    // Only this test's own waits read a list.
+    expect(pending.mock.calls.filter(([id]) => id !== "child-0")).toEqual([])
+    expect(form).toHaveBeenCalledTimes(0)
+  } finally {
+    reading.dispose()
     await setup.destroy()
   }
 })
