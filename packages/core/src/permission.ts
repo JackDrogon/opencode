@@ -251,7 +251,14 @@ const layer = Layer.effect(
         remove(item)
       })
 
-    /** Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again. */
+    /**
+     * Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again.
+     * The event is not durable, so a listener that fails or interrupts makes publication fail; the production
+     * listeners on it (event logger, location lifecycle and activity, the server's event feed) do neither. The
+     * rollback keeps the existing contract that a reply whose event fails to publish leaves the request pending (see
+     * the publication failure tests): it restores the entry only, without undoing listener side effects or announcing
+     * again.
+     */
     const announce = (item: Pending, reply: Reply) =>
       bus
         .publish(Permission.Event.Replied, {

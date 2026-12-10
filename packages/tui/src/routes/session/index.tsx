@@ -474,6 +474,8 @@ export function Session(props: {
     setSynced(false)
     const sessionID = currentSessionID()
     void (async () => {
+      // Pages through this session's direct children to populate the family index. Pending permissions and forms come
+      // from the connection's replay and later live events, not from per-child list requests.
       await data.session.sync(sessionID, { children: true })
       const info = data.session.get(sessionID)
       if (!info) {
