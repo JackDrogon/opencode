@@ -164,6 +164,8 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions: 
       seen.add(session.id)
       return true
     })
+    // While the dialog is open, a status change of any listed session reruns this memo, which recomputes attention
+    // for every listed session before sorting; it is not incremental because the dialog exists only while open.
     const attentionByID = new Map(list.map((session) => [session.id, Boolean(attention(session.id))]))
     return list.toSorted((a, b) => {
       const attentionA = attentionByID.get(a.id) ?? false
