@@ -121,7 +121,8 @@ export const make = Effect.fn("EventFeed.make")(function* (
         const id = crypto.randomUUID()
         const replay: string[] = []
         // An extension never fails the stream: an event it cannot encode is dropped, and a failed `open` only loses
-        // that extension's events for this stream.
+        // that extension's events for this stream. An encoding failure drops a replay or live extension event; a bus
+        // event that matches a subscriber and fails to encode fails every current subscriber queue instead (`publish`).
         const send = (enqueue: (encoded: string) => void) => (event: OpenCodeEvent) =>
           Effect.suspend(() => {
             if (!subscribers.has(queue)) return Effect.void

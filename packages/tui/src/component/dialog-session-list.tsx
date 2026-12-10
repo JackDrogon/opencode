@@ -184,6 +184,8 @@ export function DialogSessionList() {
           : undefined
       const slot = sessionTabs.enabled() ? undefined : slotByID.get(session.id)
       const deleting = toDelete() === session.id
+      // While the list is open, rerunning the options memo rebuilds every visible row with its attention indicator;
+      // it is not incremental because the list exists only while open.
       const attention = sessionTabs.status(session.id).attention
       return {
         title: deleting

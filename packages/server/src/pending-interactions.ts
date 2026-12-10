@@ -20,6 +20,9 @@ export const pendingInteractions = Effect.gen(function* () {
         // Pending interactions belong to live instances, so borrow only already-built ones for the snapshot.
         // Interactions created after stream registration arrive live. The only gap is an interaction created
         // before registration by an instance that is still building when the snapshot runs.
+        // For a stream accepting either event type, `builtContexts` compares every cached instance key with each cached
+        // location and keeps the matching, successfully built instances whose scopes are still open; that cost was
+        // kept over adding an all-instances accessor.
         for (const ref of yield* locations.keys) {
           yield* Effect.gen(function* () {
             for (const context of yield* locations.builtContexts(ref)) {
@@ -34,6 +37,10 @@ export const pendingInteractions = Effect.gen(function* () {
                     events.push({ ...envelope(), type: Permission.Event.Asked.type, data })
                 }
                 if (createdForm) {
+                  // Replay sends the stored form in `data.form`, with the owning instance's location on the envelope.
+                  // Global replies go to the default instance for the request's directory
+                  // (`middleware/form-location.ts`), not to a private instance holding the form, and ignore a replayed
+                  // workspace ID; that routing predates the replay.
                   const forms = Context.get(context, Form.Service)
                   for (const form of yield* forms.list())
                     events.push({ ...envelope(), type: Form.Event.Created.type, data: { form } })

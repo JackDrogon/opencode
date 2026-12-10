@@ -203,6 +203,11 @@ const layer = Layer.effect(
     // event streams replay `list()` after registering for live events and would replay an answered request still
     // listed; it comes back if publishing fails; and an entry only ever removes itself, never a later request that
     // reused its ID.
+    // The event is not durable, so a listener that fails or interrupts makes publication fail; the production
+    // listeners on it (event logger, location lifecycle and activity, the server's event feed) do neither. The
+    // rollback keeps the existing contract that a reply whose event fails to publish leaves the request pending (see
+    // the publication failure tests): it restores the entry only, without undoing listener side effects or announcing
+    // again.
     const announce = (item: Pending, reply: ReplyInput["reply"]) =>
       Effect.suspend(() => {
         if (pending.get(item.request.id) !== item) return Effect.void
@@ -213,7 +218,8 @@ const layer = Layer.effect(
       })
 
     // Cleared first, for the reason given at `announce`, and every waiter is settled before any rejection is
-    // published, so one failed publish cannot strand the rest.
+    // published, so one failed publish cannot strand the rest. The first failed publication still stops this loop,
+    // and `close` does not retry the unsent rejections.
     const close = Effect.gen(function* () {
       closed = true
       const items = Array.from(pending.values())
@@ -410,7 +416,9 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          // Saved first: if saving fails, the request is still pending and can be answered again.
+          // Saved first: if saving fails, the request is still pending and can be answered again. If two replies both
+          // found the request pending, an `always` with save patterns persists them even when the other reply
+          // announces first: saving and settling are not atomic.
           if (input.reply === "always" && existing.request.save?.length) {
             yield* saved.add({
               projectID: location.project.id,

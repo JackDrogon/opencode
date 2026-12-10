@@ -189,6 +189,8 @@ export const layer = Layer.effect(
           const next: TerminalState = { status: "answered", answer: input.answer }
           // Settled before the event, and pending again if publishing fails: event streams replay `list()` after
           // registering for live events, so a form still pending there would be replayed after its reply.
+          // If publication fails (see `Permission`'s `announce` for when), the form is pending again without a
+          // compensating event; listeners that ran before the failure may already have seen the reply.
           yield* Cache.set(forms, input.id, { ...entry, state: next })
           yield* bus
             .publish(Form.Event.Replied, {

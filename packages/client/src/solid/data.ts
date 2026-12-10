@@ -869,7 +869,10 @@ export function createData(config: CreateDataInput) {
   function handleEvent(event: OpenCodeEvent) {
     switch (event.type) {
       case "server.connected": {
-        // The stream replays current requests next, without those settled during the disconnect.
+        // The stream replays current requests next, without those settled during the disconnect. A server without
+        // the replay restores none of the requests already pending at connection time; new ones still arrive as
+        // events, and an explicit `sync` can read them. The TUI checks the background service's version only when it
+        // starts, replacing a mismatched one, not on reconnect.
         setStore("session", "permission", reconcile({}))
         setStore("session", "form", reconcile({}))
         const updates = new Map<string, "running" | undefined>()
@@ -1615,6 +1618,7 @@ export function createData(config: CreateDataInput) {
       case "form.created": {
         const form = event.data.form
         const forms = store.session.form[form.sessionID] ?? []
+        // Deduplicated by ID, global forms across locations too: IDs are generated unless a caller supplies one.
         if (forms.some((request) => request.id === form.id)) break
         setForms(form.sessionID, [...forms, form.sessionID === "global" ? { ...form, location } : form])
         break
@@ -2355,6 +2359,10 @@ export function createData(config: CreateDataInput) {
         sessions() {
           return Object.keys(store.session.permission)
         },
+        // Exposed to plugins and used by the desktop app; the full-screen TUI restores pending requests from the replay
+        // on connection and follows later changes through live events. A list response can overwrite permission
+        // state that events updated during the read; it is discarded if the session still has a deletion marker newer
+        // than the read.
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
@@ -2372,6 +2380,8 @@ export function createData(config: CreateDataInput) {
             .catch((error: unknown) => {
               if (!isPermissionNotFoundError(error)) throw error
             })
+          // Removes the request cached under this session and ID, including a successor that reused the ID if its ask
+          // has already arrived.
           removePermission(input.sessionID, input.requestID)
         },
       },
@@ -2386,6 +2396,8 @@ export function createData(config: CreateDataInput) {
         sessions() {
           return Object.keys(store.session.form).filter((sessionID) => sessionID !== "global")
         },
+        // Exposed to plugins and used by the desktop app, like `permission.sync`. An explicit read can overwrite
+        // concurrent form events for the same session or global location.
         sync(sessionID: string, ref?: LocationRef) {
           const key = `session.form:${sessionID}:${sessionID === "global" ? locationKey(ref ?? defaultLocation()) : ""}`
           return sync.run(key, async () => {
