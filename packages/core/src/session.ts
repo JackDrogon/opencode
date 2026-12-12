@@ -158,6 +158,9 @@ export interface Interface {
   readonly messages: (
     input: SessionStore.MessagesInput,
   ) => Effect.Effect<SessionMessage.Info[], NotFoundError | MessageDecodeError>
+  readonly promptHistory: (
+    input: SessionStore.PromptHistoryInput,
+  ) => Effect.Effect<SessionStore.PromptHistoryPage, NotFoundError>
   readonly message: (input: {
     sessionID: SessionSchema.ID
     messageID: SessionMessage.ID
@@ -480,6 +483,10 @@ const layer = Layer.effect(
       messages: Effect.fn("Session.messages")(function* (input) {
         yield* result.get(input.sessionID)
         return yield* store.messages(input)
+      }),
+      promptHistory: Effect.fn("Session.promptHistory")(function* (input) {
+        yield* result.get(input.sessionID)
+        return yield* store.promptHistory(input)
       }),
       message: (input) => sessions.operations.message(input.sessionID, input.messageID),
       messagesWithRefs: Effect.fn("Session.messagesWithRefs")(function* (input) {

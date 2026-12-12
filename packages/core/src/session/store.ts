@@ -55,10 +55,24 @@ export type MessagesInput = {
   }
 }
 
+export type PromptHistoryInput = {
+  sessionID: Session.ID
+  query?: string
+  cursor?: number
+  limit: number
+}
+
+export type PromptHistoryPage = {
+  data: Array<{ id: SessionMessage.ID; text: string; created: number }>
+  cursor: { next?: number }
+}
+
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
+  /** Reads nonblank user input text newest first; repeat the query with the exclusive sequence cursor. */
+  readonly promptHistory: (input: PromptHistoryInput) => Effect.Effect<PromptHistoryPage>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   /** The model the Session's latest assistant message ran on, read without loading the message. */
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
@@ -205,6 +219,57 @@ const layer = Layer.effect(
           LiveText.overlay(LiveToolMetadata.overlay(message)),
         )
       }),
+      promptHistory: Effect.fn("SessionStore.promptHistory")(function* (input) {
+        const text = sql<string>`json_extract(${SessionMessageTable.data}, '$.text')`
+        const newer = sql<string>`json_extract(newer.data, '$.text')`
+        const terms = input.query?.match(/\S+/gu) ?? []
+        // Bind all patterns together to stay within the Durable Object SQLite parameter limit.
+        const matchesQuery =
+          terms.length === 0
+            ? undefined
+            : sql`NOT EXISTS (
+                SELECT 1
+                FROM json_each(${JSON.stringify(terms.map(subsequencePattern))}) AS pattern
+                WHERE ${text} NOT LIKE pattern.value ESCAPE '\\'
+              )`
+        const rows = yield* db
+          .select({
+            id: SessionMessageTable.id,
+            text,
+            created: SessionMessageTable.time_created,
+            seq: SessionMessageTable.seq,
+          })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.type, "user"),
+              input.cursor === undefined ? undefined : lt(SessionMessageTable.seq, input.cursor),
+              nonblank(text),
+              matchesQuery,
+              // The next recallable prompt may be outside this search or page.
+              sql`${text} IS NOT (
+                SELECT ${newer}
+                FROM ${SessionMessageTable} AS newer
+                WHERE newer.session_id = ${SessionMessageTable.session_id}
+                  AND newer.type = 'user'
+                  AND newer.seq > ${SessionMessageTable.seq}
+                  AND ${nonblank(newer)}
+                ORDER BY newer.seq ASC
+                LIMIT 1
+              )`,
+            ),
+          )
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(input.limit + 1)
+          .all()
+          .pipe(Effect.orDie)
+        const next = rows.length > input.limit ? rows[input.limit - 1]?.seq : undefined
+        return {
+          data: rows.slice(0, input.limit).map(({ seq, ...entry }) => entry),
+          cursor: next === undefined ? {} : { next },
+        }
+      }),
       messagesWithRefs: Effect.fn("SessionStore.messagesWithRefs")(function* (input) {
         return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))).map((message) =>
           LiveText.overlay(LiveToolMetadata.overlay(message)),
@@ -325,6 +390,18 @@ const layer = Layer.effect(
 )
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node] })
+
+// Match the composer's String.trim() rather than SQLite's default space-only trim.
+const PromptWhitespace =
+  "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+
+function subsequencePattern(term: string) {
+  return `%${Array.from(term, (char) => char.replace(/[\\%_]/g, "\\$&")).join("%")}%`
+}
+
+function nonblank(text: SQL<string>) {
+  return sql`trim(${text}, ${PromptWhitespace}) <> ''`
+}
 
 // SQLite's LIKE folds case for ASCII only, and none of our drivers (bun, node, Durable Objects) ships ICU or lets us
 // register a lowercase function everywhere. GLOB is case-sensitive but supports character classes, so each cased

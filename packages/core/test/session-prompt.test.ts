@@ -1444,6 +1444,38 @@ describe("Session.prompt", () => {
   )
 })
 
+describe("Session.promptHistory", () => {
+  it.effect("fails for an unknown session", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const sessionID = Session.ID.make("ses_missing")
+      expect(yield* session.promptHistory({ sessionID, limit: 10 }).pipe(Effect.flip)).toMatchObject({
+        _tag: "Session.NotFoundError",
+        sessionID,
+      })
+    }),
+  )
+
+  it.effect("does not recall an admitted prompt until it is delivered", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const text = "promote this prompt"
+      const pending = yield* session.prompt({ sessionID, text, resume: false })
+      const input = { sessionID, limit: 10 }
+
+      expect(yield* session.promptHistory(input)).toStrictEqual({ data: [], cursor: {} })
+      yield* SessionInbox.promote(db, bus, sessionID, "input")
+      expect(yield* session.promptHistory(input)).toStrictEqual({
+        data: [{ id: pending.id, text, created: 0 }],
+        cursor: {},
+      })
+    }),
+  )
+})
+
 describe("Session.inbox", () => {
   it.effect("fails for an unknown session", () =>
     Effect.gen(function* () {

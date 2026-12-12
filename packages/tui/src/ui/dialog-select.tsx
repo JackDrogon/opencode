@@ -427,14 +427,13 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   }
 
   function moveTo(next: number, center = false, preserve = true) {
+    const option = flat()[next]
+    if (!option) return
     setStore("selected", next)
-    const option = selected()
-    if (option) {
-      selection = option
-      resetSelection = !preserve
-    }
+    selection = option
+    resetSelection = !preserve
     const groups = grouped()
-    if (option) props.onMove?.(option)
+    props.onMove?.(option)
     // If onMove rebuilt the rows, their positions aren't available until layout.
     if (groups !== grouped()) {
       const current = selected()

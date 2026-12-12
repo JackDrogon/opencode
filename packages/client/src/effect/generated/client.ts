@@ -97,6 +97,8 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionPromptHistoryInput,
+  ExperimentalSessionPromptHistoryOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -910,6 +912,15 @@ const EndpointExperimentalSessionExport =
       ),
     )
 
+const EndpointExperimentalSessionPromptHistory =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionPromptHistoryInput) =>
+    preserveEffect<ExperimentalSessionPromptHistoryOutput>()(
+      raw["session.promptHistory"]({
+        params: { sessionID: input["sessionID"] },
+        query: { query: input["query"], cursor: input["cursor"], limit: input["limit"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (input: ExperimentalSessionSkillInput) =>
   preserveEffect<ExperimentalSessionSkillOutput>()(
     raw["session.skill"]({
@@ -990,6 +1001,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
+  promptHistory: EndpointExperimentalSessionPromptHistory(raw),
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),

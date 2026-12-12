@@ -365,6 +365,16 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
           }
         }),
       )
+      .handle("session.promptHistory", (ctx) =>
+        session
+          .promptHistory({
+            sessionID: ctx.params.sessionID,
+            query: ctx.query.query,
+            cursor: ctx.query.cursor,
+            limit: ctx.query.limit ?? 20,
+          })
+          .pipe(Effect.catchTag("Session.NotFoundError", missingSession)),
+      )
       .handle(
         "session.command",
         Effect.fnUntraced(function* (ctx) {

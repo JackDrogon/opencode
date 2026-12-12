@@ -413,6 +413,41 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         ),
     )
     .add(
+      HttpApiEndpoint.get("session.promptHistory", "/api/experimental/session/:sessionID/prompt-history", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          query: Schema.optional(Schema.String.check(Schema.isMaxLength(512))).annotateKey({
+            description:
+              "Space-separated fuzzy terms that must all match independently. Omit or leave blank to list prompts.",
+          }),
+          cursor: Schema.NumberFromString.pipe(Schema.decodeTo(NonNegativeInt), Schema.optional).annotateKey({
+            description: "Exclusive sequence cursor returned as cursor.next. Reuse the same query on the next page.",
+          }),
+          limit: Schema.optional(
+            Schema.NumberFromString.check(
+              Schema.isInt(),
+              Schema.isGreaterThanOrEqualTo(1),
+              Schema.isLessThanOrEqualTo(200),
+            ),
+          ).annotateKey({
+            description: "Maximum number of prompts to return (1–200). Defaults to 20.",
+          }),
+        }),
+        success: Schema.Struct({
+          data: Schema.Array(Schema.Struct({ id: SessionMessage.ID, text: Schema.String, created: Schema.Number })),
+          cursor: Schema.Struct({ next: Schema.optional(NonNegativeInt) }),
+        }).annotate({ identifier: "SessionPromptHistoryResponse" }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.promptHistory",
+          summary: "Search session prompt history",
+          description:
+            "Experimental: may change without compatibility guarantees. Find user prompts in this session, latest first.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.command", "/api/session/:sessionID/command", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({

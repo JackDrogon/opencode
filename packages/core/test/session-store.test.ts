@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
 import { asc, eq } from "drizzle-orm"
-import { Effect } from "effect"
+import { Effect, Layer } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
+import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -22,11 +23,18 @@ import { Session } from "@opencode/schema/session"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionStore.node]), [
-    Bus.node.replace(Bus.configured({ persist: true })),
+const storeNodes = LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionStore.node])
+const persistedBus = Bus.node.replace(Bus.configured({ persist: true }))
+const it = testEffect(AppNodeBuilder.build(storeNodes, [persistedBus]))
+const durableIt = testEffect(
+  AppNodeBuilder.build(storeNodes, [
+    persistedBus,
+    Database.node.replace(
+      Database.configuredClient(Layer.suspend(() => sqliteLayer({ storage: makeDurableObjectStorage() }))),
+    ),
   ]),
 )
 const partRows = Config.testLayer([
@@ -66,6 +74,18 @@ const seedSessions = (rows: { id: string; updated: number; title?: string }[]) =
   })
 
 const model = { providerID: Provider.ID.make("anthropic"), id: Model.ID.make("claude-sonnet-4-5") }
+
+const promptRow = (sessionID: Session.ID, seq: number, text: string) => {
+  const created = 1_700_000_000_000 - seq
+  return {
+    id: SessionMessage.ID.make(`msg_prompt_${seq}`),
+    session_id: sessionID,
+    seq,
+    type: "user" as const,
+    time_created: created,
+    data: { text, time: { created } },
+  }
+}
 
 /**
  * Writes an assistant row the way the projector does: text in `session_part`, an empty
@@ -279,6 +299,133 @@ describe("SessionStore", () => {
       ).toEqual([])
     }),
   )
+
+  describe("promptHistory", () => {
+    it.effect("matches independent ordered subsequences in full user text before paging by sequence", () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_prompts")
+        const foreignID = Session.ID.make("ses_foreign")
+        yield* seedSessions([
+          { id: sessionID, updated: 0 },
+          { id: foreignID, updated: 0 },
+        ])
+        const { db } = yield* Database.Service
+        const store = yield* SessionStore.Service
+        const newest = "前文".repeat(350) + "\n冲解突\nREBASE"
+        yield* db
+          .insert(SessionMessageTable)
+          .values([
+            promptRow(sessionID, 21, "rebase only"),
+            promptRow(sessionID, 42, "rebase 冲突"),
+            promptRow(sessionID, 67, newest),
+            promptRow(sessionID, 71, "sbr 冲突"),
+            promptRow(sessionID, 89, "冲突 only"),
+            { ...promptRow(sessionID, 101, "rebase 冲突"), type: "synthetic" },
+            promptRow(foreignID, 102, "rebase 冲突"),
+          ])
+          .run()
+
+        const input = { sessionID, query: "  rbs\t冲突 ", limit: 1 }
+        expect(yield* store.promptHistory(input)).toStrictEqual({
+          data: [{ id: SessionMessage.ID.make("msg_prompt_67"), text: newest, created: 1_699_999_999_933 }],
+          cursor: { next: 67 },
+        })
+        expect(yield* store.promptHistory({ ...input, cursor: 67 })).toStrictEqual({
+          data: [{ id: SessionMessage.ID.make("msg_prompt_42"), text: "rebase 冲突", created: 1_699_999_999_958 }],
+          cursor: {},
+        })
+        expect(yield* store.promptHistory({ ...input, cursor: 42 })).toStrictEqual({ data: [], cursor: {} })
+      }),
+    )
+
+    durableIt.effect("matches all 101 terms on each page under the Durable Object binding limit", () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_prompts")
+        yield* seedSessions([{ id: sessionID, updated: 0 }])
+        const { db } = yield* Database.Service
+        const store = yield* SessionStore.Service
+        const prefix = Array.from({ length: 100 }, (_, i) => `w${String(i).padStart(2, "0")}`).join(" ")
+        const query = `${prefix} xyz`
+        const older = promptRow(sessionID, 1, `${query}\nolder`)
+        const newest = promptRow(sessionID, 3, `${query}\nnewest`)
+        yield* db
+          .insert(SessionMessageTable)
+          .values([older, promptRow(sessionID, 2, prefix), newest, promptRow(sessionID, 4, `${prefix}\nother`)])
+          .run()
+
+        const input = { sessionID, query, limit: 1 }
+        const first = yield* store.promptHistory(input)
+        expect(first).toStrictEqual({
+          data: [{ id: newest.id, text: newest.data.text, created: newest.time_created }],
+          cursor: { next: newest.seq },
+        })
+        expect(yield* store.promptHistory({ ...input, cursor: first.cursor.next })).toStrictEqual({
+          data: [{ id: older.id, text: older.data.text, created: older.time_created }],
+          cursor: {},
+        })
+      }),
+    )
+
+    it.effect("treats wildcards, quotes, backslashes and supplementary Unicode as literal characters", () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_prompts")
+        yield* seedSessions([{ id: sessionID, updated: 0 }])
+        const { db } = yield* Database.Service
+        const store = yield* SessionStore.Service
+        const literal = "100%_ [*?]'\\😀"
+        yield* db
+          .insert(SessionMessageTable)
+          .values([
+            promptRow(sessionID, 1, literal),
+            promptRow(sessionID, 2, "100X_ [*?]'\\"),
+            promptRow(sessionID, 3, "100%X [*?]'😀"),
+          ])
+          .run()
+
+        for (const query of ["%_", "[*?]'\\😀"]) {
+          const result = yield* store.promptHistory({ sessionID, query, limit: 10 })
+          expect(result.data.map((entry) => entry.text)).toEqual([literal])
+        }
+      }),
+    )
+
+    it.effect("skips file-only inputs and collapses adjacent identical text across page boundaries", () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_prompts")
+        yield* seedSessions([{ id: sessionID, updated: 0 }])
+        const { db } = yield* Database.Service
+        const store = yield* SessionStore.Service
+        const file = { data: "AA==", mime: "text/plain", source: { type: "inline" } } as const
+        const attached = promptRow(sessionID, 7, "same")
+        const fileOnly = promptRow(sessionID, 8, "")
+        yield* db
+          .insert(SessionMessageTable)
+          .values([
+            promptRow(sessionID, 1, "same"),
+            promptRow(sessionID, 2, "separator"),
+            promptRow(sessionID, 3, "same"),
+            { ...promptRow(sessionID, 4, "system response"), type: "system" },
+            promptRow(sessionID, 5, "same"),
+            promptRow(sessionID, 6, "\t\n\u3000"),
+            { ...attached, data: { ...attached.data, files: [file] } },
+            { ...fileOnly, data: { ...fileOnly.data, files: [file] } },
+          ])
+          .run()
+
+        expect(yield* store.promptHistory({ sessionID, query: " \n", limit: 1 })).toStrictEqual({
+          data: [{ id: attached.id, text: "same", created: attached.time_created }],
+          cursor: { next: 7 },
+        })
+        const input = { sessionID, query: "same", limit: 1 }
+        const first = yield* store.promptHistory(input)
+        expect(first.data.map((entry) => String(entry.id))).toEqual(["msg_prompt_7"])
+        expect(first.cursor).toStrictEqual({ next: 7 })
+        const second = yield* store.promptHistory({ ...input, cursor: first.cursor.next })
+        expect(second.data.map((entry) => String(entry.id))).toEqual(["msg_prompt_1"])
+        expect(second.cursor).toStrictEqual({})
+      }),
+    )
+  })
 
   it.effect("hydrates and settles assistant messages across session_part rows and legacy inline content rows", () =>
     Effect.gen(function* () {
