@@ -26,6 +26,7 @@ import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
 import { parse } from "../util/model"
+import { agentDisplayName } from "../util/agent"
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   name: "Local",
@@ -98,6 +99,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       return {
         list() {
           return agents()
+        },
+        name(id: string) {
+          return agentDisplayName(id, data.location.agent.list(location.ref))
         },
         current() {
           const draft = route.data.type === "session" ? agentStore.draftBySession[route.data.sessionID] : undefined

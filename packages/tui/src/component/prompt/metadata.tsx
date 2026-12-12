@@ -54,7 +54,11 @@ export function PromptMetadataRow(props: {
         fallback={<box height={1} />}
       >
         <Show when={layout().agent}>
-          {(agent) => <text fg={fade(props.highlight, props.agentAlpha)}>{agent()}</text>}
+          {(agent) => (
+            <text fg={fade(props.highlight, props.agentAlpha)} flexShrink={0}>
+              {agent()}
+            </text>
+          )}
         </Show>
         <Show when={props.mode === "normal" && layout().auto}>
           <text fg={fade(theme.text.muted, props.agentAlpha)}>auto</text>
@@ -128,7 +132,7 @@ type Layout = {
   limit?: string
 }
 
-function promptMetadataLayout(input: {
+export function promptMetadataLayout(input: {
   width: number
   terminalWidth: number
   agent: string
@@ -150,13 +154,19 @@ function promptMetadataLayout(input: {
   const fit = candidates.find((candidate) => stringWidth(text(candidate)) <= input.width)
   if (fit) return fit
 
-  const prefix = agent ? `${agent} · ` : ""
   const suffix = `${input.variant ? ` · ${input.variant}` : ""}${limit ? `  ${limit}` : ""}`
+  const minModelWidth = 9
+  const maxAgentWidth = agent ? Math.max(4, input.width - minModelWidth - 3 - stringWidth(suffix)) : 0
+  const fittedAgent =
+    agent && stringWidth(agent) > maxAgentWidth
+      ? Locale.truncateWidth(agent, maxAgentWidth).replace(/\s+…$/, "…")
+      : agent
+  const prefix = fittedAgent ? `${fittedAgent} · ` : ""
   return {
-    agent,
+    agent: fittedAgent,
     model: Locale.truncateWidth(
       input.model,
-      Math.max(9, input.width - stringWidth(prefix) - stringWidth(suffix)),
+      Math.max(minModelWidth, input.width - stringWidth(prefix) - stringWidth(suffix)),
     ).replace(/\s+…$/, "…"),
     ...selection,
   }

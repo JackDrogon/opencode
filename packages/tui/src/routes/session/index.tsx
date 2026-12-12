@@ -118,6 +118,7 @@ import {
   type SessionRow,
 } from "./rows"
 import { displayName, switchLabel, withVariant } from "../../util/model"
+import { agentDisplayName, agentSwitchLabel, type AgentLabelInfo } from "../../util/agent"
 import { findMessageBoundary, messageNavigationSlack } from "./message-navigation"
 import { stringWidth } from "../../util/string-width"
 import { useArgs } from "../../context/args"
@@ -306,6 +307,7 @@ export function Session(props: {
   }))
   const contentWidth = createMemo(() => (props.width ?? dimensions().width - props.verticalTabsWidth) - 4)
   const models = createMemo(() => data.location.model.list(location()) ?? [])
+  const agents = createMemo(() => data.location.agent.list(location()) ?? [])
 
   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
   const toast = useToast()
@@ -1503,7 +1505,7 @@ export function Session(props: {
           const sessionData = session()
           if (!sessionData) return
           const transcript = await client.api.experimental.session.export({ sessionID: sessionData.id })
-          const content = formatSessionTranscript(transcript.info, transcript.messages, models(), true)
+          const content = formatSessionTranscript(transcript.info, transcript.messages, models(), true, true, agents())
           await clipboard.write(content)
           toast.show({ message: "Session transcript copied to clipboard!", variant: "success" })
         } catch {
@@ -1534,7 +1536,14 @@ export function Session(props: {
           })
           const content =
             options.format === "markdown"
-              ? formatSessionTranscript(transcript.info, transcript.messages, models(), options.thinking, options.tools)
+              ? formatSessionTranscript(
+                  transcript.info,
+                  transcript.messages,
+                  models(),
+                  options.thinking,
+                  options.tools,
+                  agents(),
+                )
               : JSON.stringify(transcript, null, 2) + EOL
 
           if (options.action === "copy") {
@@ -1693,6 +1702,7 @@ export function Session(props: {
         groupExploration,
         diffWrapMode,
         models,
+        agents,
         messageIndex: (messageID) => messageIndexes().get(messageID),
         legacyTurns: legacy,
         config,
@@ -2285,7 +2295,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       >
         <text>
           <span style={{ fg: props.message.error ? theme.text.muted : local.agent.color(props.message.agent) }}>
-            {Locale.titlecase(props.message.agent)}
+            {agentDisplayName(props.message.agent, ctx.agents())}
           </span>
           <Show when={ctx.terminal.width >= 28}>
             <span style={{ fg: theme.text.muted }}> · {model()}</span>
@@ -2329,12 +2339,8 @@ function SessionSwitchMessageV2(props: { message: SessionMessageInfo }) {
       </box>
     )
   const text = () => {
-    if (props.message.type === "agent-switched") {
-      const agent = Locale.titlecase(props.message.agent)
-      if (props.message.previous && props.message.previous !== props.message.agent)
-        return `Switched agent from ${Locale.titlecase(props.message.previous)} to ${agent}`
-      return `Switched agent to ${agent}`
-    }
+    if (props.message.type === "agent-switched")
+      return agentSwitchLabel(props.message.agent, ctx.agents(), props.message.previous)
     if (props.message.type === "model-switched")
       return switchLabel(props.message.model, ctx.models(), props.message.previous)
     return ""
@@ -2360,7 +2366,7 @@ function SessionNoticeMessageV2(props: { message: SessionMessageInfo }) {
   const actor = () => {
     if (source() === "shell") return "Shell"
     if (source() === "codemode") return "Script"
-    return Locale.titlecase(stringValue(metadata()?.agent) ?? "Subagent")
+    return agentDisplayName(stringValue(metadata()?.agent) ?? "Subagent", ctx.agents())
   }
   const text = () => {
     if (props.message.type === "system") return props.message.description ?? "Instructions updated"
@@ -3594,7 +3600,7 @@ function Subagent(props: { part: SessionMessageAssistantTool; message: SessionMe
   const { navigate } = useRoute()
   const data = useData()
   const theme = useTheme()
-  const call = createMemo(() => parseSubagentCall(props.part))
+  const call = createMemo(() => parseSubagentCall(props.part, ctx.agents()))
   const model = createMemo(() => subagentModelLabel(call().model, data.location.model.list()))
   const child = createMemo(() => {
     const target = call().target
@@ -4025,6 +4031,7 @@ export function formatSessionTranscript(
   models: readonly Pick<ModelInfo, "providerID" | "id" | "name">[],
   thinking: boolean,
   tools = true,
+  agents?: readonly AgentLabelInfo[],
 ) {
   const body = messages.flatMap((message) => {
     if (message.type === "user") return [`## User\n\n${message.text}`]
@@ -4048,7 +4055,7 @@ export function formatSessionTranscript(
     })
     if (content.length === 0) return []
     return [
-      `## Assistant (${Locale.titlecase(message.agent)} · ${displayName(message.model, models)})\n\n${content.join("\n\n")}`,
+      `## Assistant (${agentDisplayName(message.agent, agents)} · ${displayName(message.model, models)})\n\n${content.join("\n\n")}`,
     ]
   })
   return `# ${withTimestampedFallback(session)}\n\n**Session ID:** ${session.id}\n**Created:** ${new Date(session.time.created).toLocaleString()}\n**Updated:** ${new Date(session.time.updated).toLocaleString()}\n\n---\n\n${body.join("\n\n---\n\n")}\n`
