@@ -4010,6 +4010,17 @@ declare module "opencode:plugin" {
     permissions: PermissionRuleset
   }>
 
+  export type SessionPromptHistoryResponse = {
+    data: Array<{
+      id: SessionMessageID
+      text: string
+      created: number | "Infinity" | "-Infinity" | "NaN"
+    }>
+    cursor: {
+      next?: number | null
+    }
+  }
+
   export type SessionReasoningDelta = _Event1<"session.reasoning.delta", {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
@@ -5488,6 +5499,12 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        promptHistory: (input: {
+          sessionID: string
+          query?: string
+          cursor?: number
+          limit?: number
+        }) => Promise<SessionPromptHistoryResponse>
         side: {
           create: (input: {
             sessionID: string

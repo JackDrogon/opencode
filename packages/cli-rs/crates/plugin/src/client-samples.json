@@ -51,6 +51,7 @@
 "experimental.session.side.create":{"sessionID":"s0","question":"s0"},
 "experimental.session.side.list":{"sessionID":"s0"},
 "experimental.session.side.metadata":{"sessionID":"s0"},
+"experimental.session.promptHistory":{"sessionID":"s0","query":"s1","cursor":2,"limit":2},
 "experimental.session.skill":{"sessionID":"s0","id":"s0","resume":true},
 "experimental.session.wait":{"sessionID":"s0"},
 "experimental.session.contextUsage":{"sessionID":"s0","topItems":2,"includeText":true},

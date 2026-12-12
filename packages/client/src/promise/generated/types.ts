@@ -624,6 +624,11 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
+export type SessionPromptHistoryResponse = {
+  data: Array<{ id: SessionMessageID; text: string; created: number }>
+  cursor: { next?: number | undefined }
+}
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
@@ -4642,6 +4647,15 @@ export type ExperimentalSessionSideMetadataInput = { readonly sessionID: string 
 export type ExperimentalSessionSideMetadataOutput = {
   data: { mainSessionID: SessionID; agent?: AgentID | null; model?: ModelRef | null } | null
 }["data"]
+
+export type ExperimentalSessionPromptHistoryInput = {
+  readonly sessionID: string
+  readonly query?: string | undefined
+  readonly cursor?: number | undefined
+  readonly limit?: number | undefined
+}
+
+export type ExperimentalSessionPromptHistoryOutput = SessionPromptHistoryResponse
 
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: string

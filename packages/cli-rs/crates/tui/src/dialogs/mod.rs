@@ -20,6 +20,7 @@ pub mod open;
 pub mod pair;
 pub mod palette;
 pub mod pending_steer;
+pub mod prompt_history;
 pub mod queued;
 pub mod rename;
 pub mod session_list;

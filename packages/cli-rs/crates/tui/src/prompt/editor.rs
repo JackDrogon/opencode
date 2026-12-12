@@ -1262,6 +1262,15 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
     let layers = vec![
         // Palette order follows layer registration order.
         KeymapLayer::global(vec![
+            command("prompt.history.search", "Search prompt history", "Prompt", |prompt, tui| {
+                let Some(session) = &prompt.session else { return false };
+                prompt.history.cancel();
+                crate::dialogs::prompt_history::show(tui, session.clone(), prompt.this.clone());
+                true
+            })
+            .palette()
+            .slash("history")
+            .enabled(when(|prompt, _| prompt.session.is_some() && prompt.shown())),
             command("prompt.clear", "Clear prompt", "Prompt", |prompt, tui| {
                 prompt.clear(tui);
                 tui.dialogs.clear();
@@ -1357,6 +1366,7 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             "prompt.stash",
             "prompt.stash.pop",
             "prompt.stash.list",
+            "prompt.history.search",
             "prompt.skills",
             "session.interrupt",
             "session.background",

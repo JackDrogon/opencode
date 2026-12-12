@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::async_task::BoxFuture;
@@ -38,7 +38,49 @@ struct FormReplyBody<'a> {
     answer: &'a Value,
 }
 
+#[derive(Deserialize)]
+pub struct PromptHistoryItem {
+    pub id: String,
+    pub text: String,
+    pub created: i64,
+}
+
+#[derive(Default, Deserialize)]
+pub struct PromptHistoryPage {
+    pub data: Vec<PromptHistoryItem>,
+    pub cursor: PromptHistoryCursor,
+}
+
+#[derive(Default, Deserialize)]
+pub struct PromptHistoryCursor {
+    pub next: Option<u64>,
+}
+
 impl Server {
+    /// Finds earlier prompts in one session. Pass the same query with the returned sequence cursor.
+    pub async fn prompt_history(
+        &self,
+        session: &str,
+        query: &str,
+        cursor: Option<u64>,
+        limit: usize,
+    ) -> Result<PromptHistoryPage, WireError> {
+        use std::fmt::Write as _;
+
+        let session = encode_component(session);
+        let mut path = format!("/api/experimental/session/{session}/prompt-history?limit={limit}");
+        if !query.is_empty() {
+            let _ = write!(path, "&query={}", encode_component(query));
+        }
+        if let Some(cursor) = cursor {
+            let _ = write!(path, "&cursor={cursor}");
+        }
+        self.get_json_with(&path, |bytes| {
+            serde_json::from_slice(bytes).map_err(|err| err.to_string())
+        })
+        .await
+    }
+
     /// Runs `command` in the session's directory; the server reports it as `shell.*` events.
     /// Waits until the command finishes (`packages/app/src/composer/submit.ts`), with no 15 s cap.
     pub async fn shell(&self, session: &str, id: Option<&str>, command: &str) -> Result<(), WireError> {

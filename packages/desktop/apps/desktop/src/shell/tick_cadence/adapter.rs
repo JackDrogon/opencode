@@ -519,6 +519,9 @@ fn quiet_extra_skip_mask(s: &App, now: f64, tx: &Tx) -> u64 {
             .try_untracked(&crate::message_nav::JUMP)
             .is_none_or(|j| !j.open())
         && sl
+            .try_untracked(&crate::message_nav::PROMPT_HISTORY)
+            .is_none_or(|p| !p.is_open())
+        && sl
             .try_untracked(&crate::fork::FORK)
             .is_none_or(|f| !f.is_open() && f.forking_session().is_none());
     if history_quiet {

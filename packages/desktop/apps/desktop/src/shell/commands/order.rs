@@ -62,6 +62,7 @@ pub const COPY_PROJECT: u16 = 260;
 pub const SIDE: u16 = 270;
 pub const SESSION_JUMP_TO_MESSAGE: u16 = 280;
 pub const SESSION_TIMESTAMPS: u16 = 285;
+pub const PROMPT_HISTORY_SEARCH: u16 = 286;
 pub const COPY_SESSION_MARKDOWN: u16 = 287;
 pub const MESSAGE_PREVIOUS: u16 = 290;
 pub const MESSAGE_NEXT: u16 = 300;

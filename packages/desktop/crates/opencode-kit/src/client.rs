@@ -104,6 +104,7 @@ fn server_or_default(env: Option<String>) -> String {
 pub const MEDIA_CAPABILITY: &str = "experimental-media-uri";
 
 pub use crate::prompt::{AgentInput, FileInput, Inline, Mention, PathAttachment, Prompt, SkillInput};
+pub use crate::session_ops::{PromptHistoryCursor, PromptHistoryItem, PromptHistoryPage};
 
 /// `encodeURIComponent`, for a query value.
 pub(crate) fn encode_component(s: &str) -> String {

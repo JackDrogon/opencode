@@ -55,6 +55,7 @@ import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
+import { DialogPromptHistory } from "../dialog-prompt-history"
 import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
@@ -250,6 +251,7 @@ export function Prompt(props: PromptProps) {
   const media = useMedia()
   const cursorStyle = useCursorStyle()
   const dialog = useDialog()
+  const historyKey = Symbol("prompt.history")
   const toast = useToast()
   const status = createMemo(() => data.session.status(props.sessionID ?? ""))
   const stash = usePromptStash()
@@ -555,6 +557,32 @@ export function Prompt(props: PromptProps) {
   const promptCommands = createMemo(() =>
     [
       {
+        title: "Search prompt history",
+        name: "prompt.history.search",
+        category: "Prompt",
+        slash: { name: "history" },
+        enabled: !!props.sessionID,
+        run: () => {
+          const sessionID = props.sessionID
+          if (!sessionID) return
+          history.cancel()
+          dialog.replace(
+            () => (
+              <DialogPromptHistory
+                sessionID={sessionID}
+                onSelect={(text) => {
+                  forgetRestoredSessionPrompt(sessionID)
+                  ref.set({ ...emptyPrompt(), text })
+                  ref.setMode("normal")
+                }}
+              />
+            ),
+            undefined,
+            { key: historyKey, size: "large" },
+          )
+        },
+      },
+      {
         title: "Clear prompt",
         name: "prompt.clear",
         category: "Prompt",
@@ -801,6 +829,7 @@ export function Prompt(props: PromptProps) {
       "prompt.stash",
       "prompt.stash.pop",
       "prompt.stash.list",
+      "prompt.history.search",
       "prompt.skills",
       "session.interrupt",
       "session.background",
@@ -872,6 +901,7 @@ export function Prompt(props: PromptProps) {
 
   onCleanup(() => {
     disposed = true
+    if (dialog.key === historyKey) dialog.clear()
     if (store.prompt.text) {
       saveDraft(stashSessionID, { prompt: unwrap(store.prompt), cursor: input.cursorOffset })
     }

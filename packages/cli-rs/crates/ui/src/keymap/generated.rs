@@ -205,6 +205,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "input.delete.word.forward", default: "\"alt+d,alt+delete,ctrl+delete\"", description: "Delete word forward in input" },
     Definition { name: "input.delete.word.backward", default: "\"ctrl+w,ctrl+backspace,alt+backspace\"", description: "Delete word backward in input" },
     Definition { name: "input.select.all", default: "\"super+a\"", description: "Select all in input" },
+    Definition { name: "prompt.history.search", default: "\"<leader>h\"", description: "Search prompt history" },
     Definition { name: "prompt.history.previous", default: "\"up\"", description: "Previous history item" },
     Definition { name: "prompt.history.next", default: "\"down\"", description: "Next history item" },
     Definition { name: "composer.subagent.up", default: "\"up\"", description: "Previous subagent" },

@@ -227,6 +227,9 @@ impl RouteView for Session {
                 self.prompt.focus(tui);
             }
         }
+        if child || next_blocked {
+            crate::dialogs::prompt_history::dismiss(tui);
+        }
         self.queued.sync(tui, changes, dock);
         crate::plugins::host::changed(tui, changes, |changed| self.slot.borrow().sync(tui, changed));
         self.prompt.sync(tui, changes);

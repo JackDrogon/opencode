@@ -99,6 +99,8 @@ import type {
   ExperimentalSessionSideListOutput,
   ExperimentalSessionSideMetadataInput,
   ExperimentalSessionSideMetadataOutput,
+  ExperimentalSessionPromptHistoryInput,
+  ExperimentalSessionPromptHistoryOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -787,6 +789,18 @@ export function make(options: ClientOptions) {
               requestOptions,
             ).then((value) => value.data),
         },
+        promptHistory: (input: ExperimentalSessionPromptHistoryInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionPromptHistoryOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/prompt-history`,
+              query: { query: input["query"], cursor: input["cursor"], limit: input["limit"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
         skill: (input: ExperimentalSessionSkillInput, requestOptions?: RequestOptions) =>
           request<ExperimentalSessionSkillOutput>(
             {

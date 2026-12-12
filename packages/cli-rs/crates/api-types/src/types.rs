@@ -3167,6 +3167,38 @@ pub struct ExperimentalSessionSideMetadataOutput2 {
 /// Output of `Client::experimental_session_side_metadata`.
 pub type ExperimentalSessionSideMetadataOutput = Option<ExperimentalSessionSideMetadataOutput2>;
 
+/// Input of `Client::experimental_session_prompt_history`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionPromptHistoryInput {
+    pub session_id: SessionID,
+    pub query: Option<String>,
+    pub cursor: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionPromptHistoryResponseDataItem {
+    pub id: SessionMessageID,
+    pub text: String,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionPromptHistoryResponseCursor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionPromptHistoryResponse {
+    pub data: Vec<SessionPromptHistoryResponseDataItem>,
+    pub cursor: SessionPromptHistoryResponseCursor,
+}
+
+/// Output of `Client::experimental_session_prompt_history`.
+pub type ExperimentalSessionPromptHistoryOutput = SessionPromptHistoryResponse;
+
 /// Input of `Client::experimental_session_skill`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionSkillInput {

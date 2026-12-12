@@ -1,5 +1,6 @@
 //! Session timeline history and navigation for OpenCode (Rune):
 //! - [`message_nav`]: Previous/Next message stepping and the Jump to message dialog (`dialog.jump`).
+//! - [`prompt_history`]: `/history` searches sent prompts and recalls their text without sending.
 //! - [`rewind`]: Rewind to message, `/undo`, `/redo`, `"Reverted"` toast undo, and message action menus.
 //! - [`fork`]: Forking from a user message and the `"Fork from message"` dialog (`dialog.fork`).
 //!
@@ -13,6 +14,7 @@
 mod bytes;
 pub mod fork;
 pub mod message_nav;
+pub mod prompt_history;
 pub mod rewind;
 
 pub use fork::{FORK_OVERLAY_ID, ForkHost, ForkModal, ForkState, ForkableMessage};

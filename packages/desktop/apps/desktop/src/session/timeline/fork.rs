@@ -35,10 +35,7 @@ pub(crate) fn has_unloaded_history(s: &App, session: &str) -> bool {
 }
 
 pub(crate) fn before_fork_open_app(s: &mut App) -> bool {
-    // Replacing an open or dispatching palette inherits its focus-return origin
-    // (`packages/ui/src/context/dialog-machine.ts:5-8,166-181`,
-    // `packages/app/src/session/commands/use-session-commands.tsx:286-292`).
-    let restore = s.composer.focused || s.kernel.slots.get(&crate::switcher::SWITCHER).restore_composer();
+    let restore = s.replace_prompt_history_dialog();
     s.close_jump_dialog(false);
     s.close_picker(false);
     s.close_switcher(false);

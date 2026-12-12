@@ -602,6 +602,20 @@ export type ExperimentalSessionSideMetadataOperation<E = never> = (
   input: ExperimentalSessionSideMetadataInput,
 ) => Effect.Effect<ExperimentalSessionSideMetadataOutput, E>
 
+export type ExperimentalSessionPromptHistoryInput = {
+  readonly sessionID: Session.ID
+  readonly query?: string | undefined
+  readonly cursor?: number | undefined
+  readonly limit?: number | undefined
+}
+export type ExperimentalSessionPromptHistoryOutput = {
+  readonly data: ReadonlyArray<{ readonly id: SessionMessage.ID; readonly text: string; readonly created: number }>
+  readonly cursor: { readonly next?: number | undefined }
+}
+export type ExperimentalSessionPromptHistoryOperation<E = never> = (
+  input: ExperimentalSessionPromptHistoryInput,
+) => Effect.Effect<ExperimentalSessionPromptHistoryOutput, E>
+
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: Session.ID
   readonly id: Skill.ID
@@ -1537,6 +1551,7 @@ export interface ExperimentalSessionApi<E = never> {
     readonly list: ExperimentalSessionSideListOperation<E>
     readonly metadata: ExperimentalSessionSideMetadataOperation<E>
   }
+  readonly promptHistory: ExperimentalSessionPromptHistoryOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>

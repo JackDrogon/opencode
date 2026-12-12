@@ -197,6 +197,7 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "input.delete.word.forward",
     "input.delete.word.backward",
     "input.select.all",
+    "prompt.history.search",
     "prompt.history.previous",
     "prompt.history.next",
     "composer.subagent.up",

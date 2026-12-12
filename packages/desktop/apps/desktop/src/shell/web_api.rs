@@ -325,6 +325,12 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
     );
     changed |= blur_slot(
         s,
+        &crate::message_nav::PROMPT_HISTORY,
+        |p| p.search_focused(),
+        |p| p.blur_search(),
+    );
+    changed |= blur_slot(
+        s,
         &crate::fork::FORK,
         |f| f.search.focused,
         |f| f.search.focused = false,

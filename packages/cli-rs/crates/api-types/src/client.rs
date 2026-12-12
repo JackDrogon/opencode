@@ -605,6 +605,24 @@ pub fn experimental_session_side_metadata(
     call
 }
 
+/// `GET /api/experimental/session/:sessionID/prompt-history` (`promptHistory`)
+pub fn experimental_session_prompt_history(
+    input: &ExperimentalSessionPromptHistoryInput,
+) -> Call<ExperimentalSessionPromptHistoryOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 404]);
+    call.path = format!("/api/experimental/session/{}/prompt-history", call.param(&input.session_id));
+    if let Some(value) = &input.query {
+        call.query("query", value);
+    }
+    if let Some(value) = &input.cursor {
+        call.query("cursor", value);
+    }
+    if let Some(value) = &input.limit {
+        call.query("limit", value);
+    }
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 502]);
@@ -2945,6 +2963,15 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.session.side.metadata" => Some((|| {
             Ok(experimental_session_side_metadata(&ExperimentalSessionSideMetadataInput {
                 session_id: field(input, "sessionID")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.promptHistory" => Some((|| {
+            Ok(experimental_session_prompt_history(&ExperimentalSessionPromptHistoryInput {
+                session_id: field(input, "sessionID")?,
+                query: field(input, "query")?,
+                cursor: field(input, "cursor")?,
+                limit: field(input, "limit")?,
             })
             .cast())
         })()),

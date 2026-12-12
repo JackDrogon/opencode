@@ -179,7 +179,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         "terminal.poll" => SKIP_TERMINAL_QUIET,
         "composer_input.dropzone" => SKIP_DROPZONE_QUIET,
         "history.message_nav" => SKIP_HISTORY_QUIET | SKIP_DRAG,
-        "history.jump" | "history.fork" => SKIP_HISTORY_QUIET,
+        "history.jump" | "history.fork" | "history.prompt_search" => SKIP_HISTORY_QUIET,
         "launch.poll" => SKIP_LAUNCH_QUIET,
         "layout_state.poll" => SKIP_LAYOUT_QUIET,
         "diag_viewer.poll" => SKIP_DIAG_VIEWER_QUIET,
