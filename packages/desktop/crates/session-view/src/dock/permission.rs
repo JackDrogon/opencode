@@ -457,6 +457,7 @@ fn push_resources(lines: &mut Vec<(String, Detail)>, is_shell: bool, resources: 
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn build_permission_details(
     action: &str,
     who: Option<String>,
@@ -466,13 +467,23 @@ fn build_permission_details(
     resources: Vec<String>,
     automation: Option<&PermissionAutomation>,
     schedule: Option<String>,
+    agent_display_name: &dyn Fn(&str) -> String,
 ) -> (String, Vec<(String, Detail)>, String) {
-    let title = match input {
+    let mut title = match input {
         _ if automation.is_some() => automation_question(action),
         Some(PermissionInput::Publish { title, .. }) =>
             t!("rune.permission.publish", title = crate::tools::plain::one_line(title)),
         _ => question(action, resources.len()),
     };
+    if automation.is_none()
+        && matches!(action, "task" | "subagent")
+        && let [agent] = resources.as_slice()
+        && !agent.is_empty()
+        && agent != "*"
+    {
+        // Keep the raw resource below: two agents can share a display name.
+        title = format!("{title} · {}", agent_display_name(agent));
+    }
     let args = match input {
         Some(PermissionInput::Arguments(args)) => args.as_slice(),
         _ => &[],
@@ -589,6 +600,7 @@ mod face_ops {
     pub(super) trait PermFaceOps: 'static {
         fn active(&self) -> Option<(Pending, usize)>;
         fn origin(&self, session: &str) -> Option<String>;
+        fn agent_display_name(&self, session: &str, id: &str) -> String;
         fn schedule(&self, trigger: &AutomationTrigger) -> String;
         fn pane_h(&self) -> Option<f32>;
         fn build_scroller(&self, p: &Pal, key: &str, vp: El, list: El) -> El;
@@ -607,6 +619,9 @@ mod face_ops {
     impl<S: DockHost> PermFaceOps for S {
         fn active(&self) -> Option<(Pending, usize)> { ops::perm_active(self) }
         fn origin(&self, session: &str) -> Option<String> { ops::perm_origin(self, session) }
+        fn agent_display_name(&self, session: &str, id: &str) -> String {
+            <S as DockHost>::dock_agent_display_name(self, session, id)
+        }
         fn schedule(&self, trigger: &AutomationTrigger) -> String {
             <S as DockHost>::dock_automation_schedule(self, trigger)
         }
@@ -678,6 +693,7 @@ fn card_inner(
     let expanded = source.is_some() && s.dock().permission.expanded();
     let (title, lines, mut said) = build_permission_details(
         &action, who, message, input.as_deref(), expanded, resources, automation.as_deref(), schedule,
+        &|agent| s.agent_display_name(&session, agent),
     );
     let limit = s.pane_h().map_or(PATTERNS_MAX_H, |h| (h * 0.4).min(PATTERNS_MAX_H));
     let script = code.filter(|_| expanded).map(|code| {

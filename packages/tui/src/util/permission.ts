@@ -1,4 +1,4 @@
-import { Locale } from "./locale"
+import { agentDisplayName, type AgentLabelInfo } from "./agent"
 import { canonicalToolName, finiteNumber, webSearchProviderLabel } from "./tool-display"
 
 type Dict = Record<string, unknown>
@@ -23,6 +23,7 @@ export type PermissionPresentationInput = {
 export function permissionPresentation(
   source: PermissionPresentationInput,
   formatPath: (value: string) => string = (value) => value,
+  agents?: readonly AgentLabelInfo[],
 ): PermissionPresentation {
   const action = canonicalToolName(source.action)
   const input = normalizeInput(action, source.input)
@@ -77,7 +78,7 @@ export function permissionPresentation(
     const description = text(input.description)
     return {
       icon: "#",
-      title: `${Locale.titlecase(agent)} Subagent`,
+      title: `${agentDisplayName(agent, agents)} Subagent`,
       lines: description ? [`◉ ${description}`] : [],
     }
   }

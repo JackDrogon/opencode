@@ -538,6 +538,25 @@ impl session_view::TimelineHost for App {
     fn focus_composer(&mut self, tx: &mut Tx) {
         App::focus_composer(self, tx);
     }
+    fn agent_display_name(&self, session: &str, id: &str) -> String {
+        let dir = self
+            .session_directory(session)
+            .or_else(|| crate::plugin_host::native::thread::parent(self, session).and_then(|p| self.session_directory(p)))
+            .unwrap_or_default();
+        let cid = crate::connect::ConnectHost::picker_reads(self).agent_content_id(dir);
+        self.composer_ext.pickers.agent_display_name_at(cid, id)
+    }
+    fn agent_catalog_version(&self, session: &str) -> u64 {
+        let dir = self
+            .session_directory(session)
+            .or_else(|| crate::plugin_host::native::thread::parent(self, session).and_then(|p| self.session_directory(p)))
+            .unwrap_or_default();
+        let cid = crate::connect::ConnectHost::picker_reads(self).agent_content_id(dir);
+        // Track projection changes too: a previously unprojected catalog may now be cached.
+        let cat = &self.composer_ext.pickers.catalog;
+        let _ = &**cat;
+        rune::Tracked::version(cat).rotate_left(32) ^ cid.unwrap_or_default()
+    }
     fn model_name(&self, model: &opencode_kit::model::ModelRef) -> String {
         let _paused = rune::tracked::Paused::new();
         self.composer_ext.pickers.model_name(model)

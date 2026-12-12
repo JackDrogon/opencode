@@ -7,6 +7,7 @@ mod support;
 static HEAP: support::heap::Counting = support::heap::Counting;
 
 mod actions;
+mod agent_labels;
 mod animations;
 mod app;
 mod attach;

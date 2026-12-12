@@ -182,6 +182,7 @@ impl TimelineRowCtx {
                 smooth_timeline: s.smooth_timeline(),
                 tiles: s.timeline_tiles(),
                 source_id: s.transcript_source_id(),
+                agent_catalog_version: s.agent_catalog_version(session),
                 detail: s.timeline_detail(),
                 flatten_cm: s.flatten_code_mode(),
                 wrap_code: s.wrap_code_blocks(),

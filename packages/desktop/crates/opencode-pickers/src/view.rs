@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
+use opencode_kit::model::{ModelRef, effort_label, is_default_effort};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU, Opt};
@@ -114,8 +114,8 @@ pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(Str
 fn trigger_button(p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool, open: bool) -> El {
     let label = text(label)
         .font(BUTTON)
-        .color(if open { p.text } else { color })
-        .truncate_fade();
+        .color(if open { p.text } else { color });
+    let label = if kind == Kind::Agent { label.shrink().min_w(0.0).truncate() } else { label.truncate_fade() };
     crate::chrome::ghost_with(p, kind.key(), label, chevron, open)
 }
 
@@ -498,7 +498,7 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             s,
             p,
             Kind::Agent,
-            &capitalize(&selected.agent),
+            &s.pickers().catalog.agents.display_name(&selected.agent),
             p.muted,
             true,
         ));
@@ -637,7 +637,7 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
         Kind::Project => 240.0,
         // `fitMenuToOptions` (`packages/app/src/composer/editor/editor.tsx`, opencode#60026): the
         // agent menu is as wide as its longest option, with 24 pt before the check.
-        Kind::Agent => hug(24.0),
+        Kind::Agent => hug(24.0).max(160.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
         Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
     };
@@ -748,6 +748,7 @@ mod picker_ops {
         fn surface(&self, p: &Pal, kind: Kind) -> El {
             pop::surface::<S>(p, MENU, ["picker-", kind.key()].concat(), kind.choose_label())
                 .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx))
+                .children((kind == Kind::Agent).then(|| super::super::drawer::agent_search(self, p)))
         }
         fn option(&self, p: &Pal, opt: Opt, key: Rc<str>) -> El {
             let hover_key = Rc::clone(&key);

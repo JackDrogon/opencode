@@ -63,13 +63,13 @@ fn subagent_tile_inner(
     p: &Pal,
     session: &str,
     e: &Event,
+    name: String,
     call: SubagentCall<'_>,
     opts: TileOpts,
     model: Option<&opencode_kit::model::ModelRef>,
     resolved: Option<String>,
     can_open: bool,
 ) -> (El, Option<El>, Option<(String, String)>) {
-    let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
     let title = e.title.clone().unwrap_or_default();
     let (call_id, stage, raw_time, run_err, task_heading, progress) = match call {
         SubagentCall::Call { id, run, child_waiting, shown_title } => {
@@ -180,6 +180,7 @@ fn subagent_tile<S: TimelineHost>(
     call: Option<ToolRef<'_>>,
     stagger: usize,
 ) -> El {
+    let name = events::agent_name_with(e.agent.as_deref(), |id| s.agent_display_name(session, id)).unwrap_or_default();
     let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
     let call_data = match call {
         Some(tool) => SubagentCall::Call {
@@ -189,7 +190,7 @@ fn subagent_tile<S: TimelineHost>(
             shown_title: subagent_card::task_title(
                 s,
                 tool,
-                e.agent.as_deref(),
+                &name,
                 &crate::tools::plain::one_line(e.title.as_deref().unwrap_or("")),
                 resolved.as_deref(),
             ),
@@ -201,7 +202,7 @@ fn subagent_tile<S: TimelineHost>(
     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
     let model = resolved.as_deref().and_then(|c| s.subagent_model_ref(c));
     let can_open = resolved.is_some() && s.can_open_subagent();
-    let (mut line, progress, press) = subagent_tile_inner(p, session, e, call_data, opts, model, resolved, can_open);
+    let (mut line, progress, press) = subagent_tile_inner(p, session, e, name, call_data, opts, model, resolved, can_open);
     if let Some((child, title)) = press {
         line = line.on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref()));
     }
@@ -245,20 +246,21 @@ fn subagent_classic<S: TimelineHost>(
     s: &S, p: &Pal, session: &str, e: &Event, call: Option<ToolRef<'_>>,
 ) -> El {
     let animate = s.smooth_timeline() && !s.reduced_motion();
+    let name = events::agent_name_with(e.agent.as_deref(), |id| s.agent_display_name(session, id)).unwrap_or_default();
     let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
     let run = call.map(|tool| s.subagent_run(session, tool.id, resolved.as_deref(), tool.status));
     let task_heading = call.map(|tool| {
         subagent_card::task_title(
             s,
             tool,
-            e.agent.as_deref(),
+            &name,
             &crate::tools::plain::one_line(e.title.as_deref().unwrap_or("")),
             resolved.as_deref(),
         )
     });
     let child = resolved.filter(|_| s.can_open_subagent());
     let has_run = run.is_some();
-    let (mut line, progress, press) = subagent_classic_inner(p, e, animate, run, task_heading, child);
+    let (mut line, progress, press) = subagent_classic_inner(p, e, name, animate, run, task_heading, child);
     if let Some((child, title)) = press {
         line = line.on_press(open_subagent_press::<S>(session, child, title, e.agent.as_deref()));
     }
@@ -273,6 +275,7 @@ fn subagent_classic<S: TimelineHost>(
 fn subagent_classic_inner(
     p: &Pal,
     e: &Event,
+    name: String,
     animate: bool,
     run: Option<crate::subagent_card::Run>,
     task_heading: Option<String>,
@@ -281,7 +284,6 @@ fn subagent_classic_inner(
     let m = Mark::of(e);
     let status = events::subagent_status(e);
     let ink = state_ink(p, m);
-    let name = events::agent_name(e.agent.as_deref()).unwrap_or_default();
     let title = e.title.clone().unwrap_or_default();
     let is_call = task_heading.is_some();
     let err = e.error.clone().or_else(|| {

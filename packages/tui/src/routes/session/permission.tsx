@@ -170,6 +170,7 @@ export function PermissionPrompt(props: {
               toolMetadata: source().metadata,
             },
             pathFormatter.format,
+            data.location.agent.list(session()?.location),
           )
           const presentationBody = () =>
             props.request.action === "edit" ? (

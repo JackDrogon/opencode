@@ -91,7 +91,7 @@ pub(crate) struct Toolbar {
     pub chevrons: bool,
     /// Effort has its own button; folded, it is chosen in the model picker (← →, ⇧⌘D).
     pub effort: bool,
-    /// The agent's button: its name, an icon, or gone (⌘. still cycles it).
+    /// The agent's button: full or shortened name, an icon, or gone (⌘. still cycles it).
     pub agent: Agent,
     /// The model's name shows whole; otherwise it fades at its edge from `MODEL_FLOOR` down.
     pub model_whole: bool,
@@ -102,26 +102,29 @@ pub(crate) struct Toolbar {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Agent {
     Name,
+    Short,
     Icon,
     Gone,
 }
 
 impl Toolbar {
-    pub(crate) const FOLDS: usize = 6;
+    pub(crate) const FOLDS: usize = 7;
 
-    /// The toolbar after `k` folds: chevrons, effort, the agent to an icon, the model's name
-    /// fading, the mic, then the agent's icon.
+    /// The toolbar after `k` folds: chevrons, effort, the agent's name shortened, then its icon,
+    /// the model's name fading, the mic, and finally the agent's icon.
     pub(crate) fn after(k: usize) -> Self {
         Toolbar {
             chevrons: k < 1,
             effort: k < 2,
-            agent: match k { 0..=2 => Agent::Name, 3..=5 => Agent::Icon, _ => Agent::Gone },
-            model_whole: k < 4,
-            mic: k < 5,
+            agent: match k { 0..=2 => Agent::Name, 3 => Agent::Short, 4..=6 => Agent::Icon, _ => Agent::Gone },
+            model_whole: k < 5,
+            mic: k < 6,
         }
     }
 }
 
 /// How narrow the model's button gets before the toolbar folds further.
 pub(super) const MODEL_FLOOR: f32 = 72.0;
+/// The folded agent button has no chevron; reserve room for the model before shrinking it.
+pub(super) const SHORT_AGENT_W: f32 = 96.0;
 

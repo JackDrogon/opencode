@@ -3064,6 +3064,10 @@ impl Context<'_> {
         self.lookup.assistant(key)
     }
 
+    pub fn agent_name(&self, id: &str) -> String {
+        opencode_tui_ui::agent::display_name(id, self.agents)
+    }
+
     /// `local.agent.color`: the agent's own color, else the categorical color at its position among
     /// the visible agents; an agent the location does not list takes the first.
     pub fn agent_color(&self, agent: &str) -> Color {

@@ -335,6 +335,8 @@ fn write_arr(out: &mut Vec<u8>, f: impl FnOnce(&mut ArrWriter<'_>) -> JsonResult
 pub(crate) struct RawAgent<'a> {
     pub(crate) id: Option<&'a str>,
     pub(crate) name: Option<&'a str>,
+    pub(crate) subagent: bool,
+    pub(crate) hidden: bool,
     pub(crate) native: Option<bool>,
     pub(crate) model_id: Option<&'a str>,
     pub(crate) model_provider: Option<&'a str>,
@@ -438,15 +440,23 @@ fn write_slim_providers(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
 }
 
 pub(crate) fn write_slim_agent_item(arr: &mut ArrWriter<'_>, a: &RawAgent<'_>) -> JsonResult {
-    let name = a.id.is_none().then_some(a.name).flatten();
+    let selectable = !a.subagent && !a.hidden;
+    let custom_name = a.name.filter(|n| a.id.is_some() && !n.trim().is_empty() && Some(n.trim()) != a.id);
+    if !selectable && custom_name.is_none() {
+        return Ok(());
+    }
+    let name = if a.id.is_some() { custom_name } else { a.name };
     if a.id.is_none() && name.is_none() && a.native != Some(false) {
         return Ok(());
     }
-    let mid = a.model_id.filter(|s| !s.is_empty());
+    let mid = a.model_id.filter(|s| selectable && !s.is_empty());
     arr.item(|buf| {
         write_obj(buf, |m| {
-            if let Some(id) = a.id { m.str("id", id)?; } else { m.opt_str("name", name)?; }
-            if let Some(native) = a.native { m.bool("native", native); }
+            m.opt_str("id", a.id)?;
+            m.opt_str("name", name)?;
+            if a.subagent { m.str("mode", "subagent")?; }
+            if a.hidden { m.bool("hidden", true); }
+            if selectable && let Some(native) = a.native { m.bool("native", native); }
             if (a.id.is_some() || name.is_some()) && let Some(mid) = mid {
                 m.obj("model", |mm| {
                     mm.str("id", mid)?;
@@ -459,20 +469,19 @@ pub(crate) fn write_slim_agent_item(arr: &mut ArrWriter<'_>, a: &RawAgent<'_>) -
     })
 }
 
-/// Drops subagents, hidden agents, system prompts, and tool schemas; keeps only `id` (or fallback
-/// `name`), `native`, and `model.{id,providerID,variant}` in fixed key order
+/// Keeps IDs and names for presentation, but retains picker model metadata only for selectable
+/// agents. Drops system prompts and tool schemas.
 /// (mirrors `parse_agents_value` in `crates/opencode-pickers/src/parse_stream.rs`).
 fn write_slim_agents(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
     let items = raw.as_array().map_or(&[][..], Vec::as_slice);
     let mut arr = ArrWriter::start(out);
     for a in items {
-        if a["mode"].as_str() == Some("subagent") || a["hidden"].as_bool().unwrap_or(false) {
-            continue;
-        }
         let model = &a["model"];
         let agent = RawAgent {
             id: a["id"].as_str(),
             name: a["name"].as_str(),
+            subagent: a["mode"].as_str() == Some("subagent"),
+            hidden: a["hidden"].as_bool().unwrap_or(false),
             native: a["native"].as_bool(),
             model_id: model["id"].as_str(),
             model_provider: model["providerID"].as_str(),

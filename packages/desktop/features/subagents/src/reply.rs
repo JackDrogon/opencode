@@ -171,7 +171,9 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El, glas
         summary = sep(summary, &mut count, &mut min_w).child(with_prefixed_key("bar-time-", id, |k| run_time(k, ms, BAR, ink)));
         min_w += bar_w(&crate::elapsed(ms));
     }
-    if let Some(name) = session_view::activity::events::agent_name(Some(&info.agent)) {
+    if let Some(name) = session_view::activity::events::agent_name_with(Some(&info.agent), |agent| {
+        host.subagent_agent_display_name(id, agent)
+    }) {
         min_w += bar_w(&name);
         summary = sep(summary, &mut count, &mut min_w).child(words(name).key("agent"));
     }

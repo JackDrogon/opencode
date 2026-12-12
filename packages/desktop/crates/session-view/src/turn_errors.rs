@@ -7,12 +7,11 @@
 //! a step again, the turn's tail says what failed and counts down to the next attempt in place
 //! (`timeline::tail`, from [`retry_copy_for`]).
 
-use std::borrow::Cow;
+mod divider;
 
 use opencode_kit::model::{
     Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, Notice, NoticeKind,
-    Retry, StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action,
-    is_default_effort, parse_iso_ms,
+    Retry, StepError, decode_go_refusal, has_raw_go_action, parse_iso_ms,
 };
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
@@ -620,25 +619,28 @@ pub fn notice_with<S: TimelineHost>(
     from: Option<&Notice>,
     run: crate::compaction::Run,
 ) -> El {
-    with_prefixed_key("n-", &n.id, |key| notice_in_row(s, p, key, n, alongside, from, run))
+    with_prefixed_key("n-", &n.id, |key| notice_in_row(s, p, session_of(s), key, n, alongside, from, run))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn notice_in_row<S: TimelineHost>(
-    s: &S, p: &Pal, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
+    s: &S, p: &Pal, session: &str, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
 ) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { notice_in_row_impl(s, p, row_key, n, alongside, from, run) }
+    { notice_in_row_impl(s, p, session, row_key, n, alongside, from, run) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         if matches!(n.kind, NoticeKind::Idle(_)) { return col(); }
-        crate::compaction::split_bridge::notice_in_row(s, p, crate::compaction::split_bridge::NoticeArgs { row_key, notice: n, alongside, from, run })
+        crate::compaction::split_bridge::notice_in_row(s, p, crate::compaction::split_bridge::NoticeArgs { session, row_key, notice: n, alongside, from, run })
     }
 }
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn notice_in_row_impl<S: TimelineHost>(
-    s: &S, p: &Pal, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
+    s: &S, p: &Pal, session: &str, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
 ) -> El {
     match &n.kind {
-        NoticeKind::Agent { .. } | NoticeKind::Model { .. } => switched_divider(s, p, n, alongside, from, run),
+        NoticeKind::Agent { .. } | NoticeKind::Model { .. } => divider::switched_divider(s, p, session, n, alongside, from, run),
         NoticeKind::Moved { directory, .. } => {
             let words = row()
                 .key("words")
@@ -653,7 +655,7 @@ pub(crate) fn notice_in_row_impl<S: TimelineHost>(
         // Background work reporting back is an event (`noticeEvent`): a subagent's a row of its
         // own, a shell's counted ("Finished 1 shell").
         NoticeKind::Finished(f) if f.subagent => match crate::activity::events::notice_event(n) {
-            Some(e) => crate::activity::event_row::subagent(s, p, session_of(s), &e),
+            Some(e) => crate::activity::event_row::subagent(s, p, session, &e),
             None => col(),
         },
         NoticeKind::Finished(_) => {
@@ -665,7 +667,7 @@ pub(crate) fn notice_in_row_impl<S: TimelineHost>(
             crate::activity::event_row::view_in_row(
                 s,
                 p,
-                session_of(s),
+                session,
                 &key,
                 row_key,
                 &events,
@@ -677,106 +679,12 @@ pub(crate) fn notice_in_row_impl<S: TimelineHost>(
         NoticeKind::Idle(_) => col(),
         NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) => {
             if s.timeline_tiles() {
-                crate::activity::notice_glyph::tile(s, p, session_of(s), n, row_key)
+                crate::activity::notice_glyph::tile(s, p, session, n, row_key)
             } else {
-                crate::activity::notice_glyph::classic(s, p, session_of(s), n, row_key)
+                crate::activity::notice_glyph::classic(s, p, session, n, row_key)
             }
         }
     }
-}
-
-fn faint(p: &Pal, key: &'static str, words: impl rune::IntoTextStr) -> El {
-    text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0)
-}
-
-#[inline(never)]
-fn switched_divider_inner(
-    p: &Pal,
-    n: &Notice,
-    alongside: Option<&Notice>,
-    from: Option<&Notice>,
-    run: crate::compaction::Run,
-    model_name: &dyn Fn(&opencode_kit::model::ModelRef) -> String,
-    speed_switch_of: &dyn Fn(&opencode_kit::model::ModelRef, &opencode_kit::model::ModelRef) -> Option<Option<String>>,
-) -> El {
-    let pair = [Some(n), alongside];
-    let agent = pair.iter().flatten().find_map(|x| match &x.kind {
-        NoticeKind::Agent { agent, .. } => Some(agent.as_str()),
-        _ => None,
-    });
-    let model = pair.iter().flatten().find_map(|x| match &x.kind {
-        NoticeKind::Model { model, previous } => Some((model.as_ref(), previous.as_deref())),
-        _ => None,
-    });
-    let lead = agent.map(|a| opencode_i18n::t!("ui.timeline.notice.agentSwitched", agent = capitalize(a)));
-    let dot = |key: &'static str| rune::el().key(key).size(2.25, 2.25).radius(2.0).fill(p.faint);
-    let Some((model, own_previous)) = model else {
-        let words = text(lead.unwrap_or_default()).key("label").font(UI).color(p.faint);
-        return crate::compaction::divider_of_inner(p, words, run);
-    };
-    let (lead_text, label, variant) = if let Some(lead) = lead {
-        (
-            Some(lead),
-            Cow::Owned(model_name(model)),
-            Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
-        )
-    } else {
-        let previous = from
-            .and_then(|f| match &f.kind {
-                NoticeKind::Model { previous, .. } => previous.as_deref(),
-                _ => None,
-            })
-            .or(own_previous);
-        let variant_only = previous.is_some_and(|x| x.provider == model.provider && x.id == model.id);
-        let speed_switch = if variant_only {
-            None
-        } else {
-            previous.and_then(|prev| speed_switch_of(model, prev))
-        };
-        let (label, variant) = if variant_only {
-            let label = if is_default_effort(&model.variant) {
-                Cow::Borrowed(opencode_i18n::t!("rune.notice.effortDefault"))
-            } else {
-                Cow::Owned(opencode_i18n::t!("rune.notice.effortSwitched", effort = effort_label(&model.variant)))
-            };
-            (label, None)
-        } else if let Some(speed) = speed_switch {
-            let label = match speed {
-                Some(id) => Cow::Owned(opencode_i18n::t!("ui.sessionTimeline.notice.speedSwitched", speed = id)),
-                None => Cow::Borrowed(opencode_i18n::t!("ui.sessionTimeline.notice.speedStandard")),
-            };
-            (label, None)
-        } else {
-            (
-                Cow::Owned(opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = model_name(model))),
-                Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
-            )
-        };
-        (None, label, variant)
-    };
-    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0);
-    if let Some(lead) = lead_text {
-        words = words.child(text(lead).key("lead").font(UI).color(p.faint)).child(dot("lead-dot"));
-    }
-    words = words.child(faint(p, "label", label));
-    if let Some(v) = variant {
-        words = words.child(dot("dot")).child(text(effort_label(v)).key("variant").font(UI).color(p.faint));
-    }
-    crate::compaction::divider_of_inner(p, words, run)
-}
-
-/// Renders an agent switch, model switch, or paired agent + model switch as a single separator
-/// (`timeline-next/row.tsx:894-955`, `separator.tsx:34-43`, `opencode#67519`).
-#[inline]
-fn switched_divider<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    n: &Notice,
-    alongside: Option<&Notice>,
-    from: Option<&Notice>,
-    run: crate::compaction::Run,
-) -> El {
-    switched_divider_inner(p, n, alongside, from, run, &|m| s.model_name(m), &|m, prev| s.model_speed_switch(m, prev))
 }
 
 /// The session a notice row draws in: the open one.

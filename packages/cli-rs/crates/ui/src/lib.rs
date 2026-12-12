@@ -1,6 +1,7 @@
 //! UI kit on opentui: themes, keymap, dialogs, and content widgets.
 
 pub mod activity_calendar;
+pub mod agent;
 pub mod alert;
 pub mod bind;
 pub mod code;

@@ -59,6 +59,7 @@ import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./a
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { Locale } from "../../util/locale"
+import { agentDisplayName } from "../../util/agent"
 import { errorMessage } from "../../util/error"
 import { createColors, createFrames } from "../../ui/spinner"
 import { useDialog } from "../../ui/dialog"
@@ -1826,7 +1827,7 @@ export function Prompt(props: PromptProps) {
       const agent = local.agent.current(props.sessionID)
       const model = local.model.parsed(props.sessionID)
       return {
-        agentLabel: agent ? Locale.titlecase(agent.id) : undefined,
+        agentLabel: agent ? agentDisplayName(agent.id, [agent]) : undefined,
         agentColor: agent ? local.agent.color(agent.id) : undefined,
         modelLabel: model.model,
         providerLabel: model.provider,

@@ -622,6 +622,11 @@ impl Default for PickerReads {
 }
 
 impl PickerReads {
+    /// Content ID of the agent list that would be projected for this session directory.
+    pub fn agent_content_id(&self, dir: &str) -> Option<u64> {
+        self.catalog(PickerList::Agents).effective_list(dir).map(|list| list.content_id)
+    }
+
     /// Records the server's reported default directory and returns `true` when it changed away
     /// from a previously known directory (after dropping obsolete `""` default-alias slots).
     pub fn set_server_dir(&mut self, dir: &str) -> bool {

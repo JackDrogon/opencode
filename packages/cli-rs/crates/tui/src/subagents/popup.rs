@@ -300,8 +300,7 @@ impl Popup {
         Rc::downgrade(&popup)
     }
 
-    /// Follows the store while the popup is open: a status, a job, an ask or a new member of this family rebuilds the
-    /// rows; other families' changes do not.
+    /// Follows the family's status, jobs, asks and members, plus the catalogs the active tab reads.
     fn sync(self: &Rc<Self>, tui: &Tui, changes: &Changes) {
         let bits = Touched::INFO | Touched::STATUS | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS;
         let message_bits = Touched::CONTENT | Touched::SHAPE;
@@ -328,7 +327,7 @@ impl Popup {
                             })
                         })
                 }))
-            || (tab == Tab::Shell && changes.any_location())
+            || (matches!(tab, Tab::Subagents | Tab::Shell) && changes.any_location())
             || (tab == Tab::Jobs && has_script && changes.has(&self.session, message_bits));
         if family {
             self.rebuild(tui);

@@ -338,11 +338,13 @@ impl Shrinkable for ParsedModels {
 pub(super) struct ParsedAgents {
     pub(super) agents: Box<[String]>,
     pub(super) agent_models: HashMap<String, ModelRef>,
+    pub(super) names: HashMap<String, String>,
 }
 
 impl Shrinkable for ParsedAgents {
     fn shrink(&mut self) {
         self.agent_models.shrink_to_fit();
+        self.names.shrink_to_fit();
     }
 }
 
@@ -403,4 +405,5 @@ pub(super) fn agents_bytes(ag: &ParsedAgents) -> usize {
         .fold(ag.agents.len().saturating_mul(std::mem::size_of::<String>()), |a, s| a.saturating_add(s.capacity()))
         .saturating_add(ag.agent_models.capacity().saturating_mul(std::mem::size_of::<(String, ModelRef)>()))
         .saturating_add(ag.agent_models.iter().fold(0usize, |a, (k, r)| a.saturating_add(k.capacity()).saturating_add(model_ref_bytes(r))))
+        .saturating_add(str_map_bytes(&ag.names))
 }

@@ -108,7 +108,9 @@ impl ToolbarModelMeta {
                 };
                 narrow::text_w(effort.as_ref(), UI)
             });
-            let agent = self.show_agent.then(|| model::capitalize(&self.selected.agent));
+            let agent = self.show_agent.then(|| {
+                s.composer_ext.pickers.catalog.agents.display_name(&self.selected.agent).into_owned()
+            });
             let model_name = s.composer_ext.pickers.model_name(model);
             let provider = if self.presets {
                 None
@@ -287,6 +289,9 @@ fn items_inner(
         meta.has_effort && fold.effort && (!m.default_effort || fold_with(m.effort_w) == fold);
     let agent = m.agent.as_deref().and_then(|name| match fold.agent {
         Agent::Name => Some(picker_trigger(s, p, Kind::Agent, name, p.muted, fold.chevrons)),
+        Agent::Short => Some(
+            picker_trigger(s, p, Kind::Agent, name, p.muted, false).max_w(narrow::SHORT_AGENT_W),
+        ),
         Agent::Icon => Some(agent_icon(s, p, name)),
         Agent::Gone => None,
     });
@@ -404,6 +409,7 @@ fn folds(
         }
         match (agent_w, t.agent) {
             (Some(w), Agent::Name) => push(chip(w, picker_chev)),
+            (Some(w), Agent::Short) => push(chip(w, false).min(narrow::SHORT_AGENT_W)),
             (Some(_), Agent::Icon) => push(28.0),
             _ => {}
         }
@@ -414,8 +420,8 @@ fn folds(
         }
         sum + 2.0 * (count - 1) as f32
     };
-    // Compare against the 7 fold thresholds inside `layout_with` so continuous pane-resize drags
-    // return an unchanged step `0..=6` instead of a raw width, avoiding per-pixel `composer-dock`
+    // Compare fold thresholds inside `layout_with` so continuous pane-resize drags
+    // return an unchanged step instead of a raw width, avoiding per-pixel `composer-dock`
     // invalidations and extra Rune layout-convergence view passes (`PASSES = 2`).
     let needs: [f32; narrow::Toolbar::FOLDS + 1] = std::array::from_fn(need);
     let step = rune::memo::layout_with(&super::super::header::scoped(scope, "composer"), move |r| {

@@ -22,6 +22,7 @@ pub enum TurnNoticesLoadState {
 
 #[derive(Clone, Copy)]
 pub(crate) struct NoticeArgs<'a> {
+    pub(crate) session: &'a str,
     pub(crate) row_key: &'a str,
     pub(crate) notice: &'a Notice,
     pub(crate) alongside: Option<&'a Notice>,
@@ -109,7 +110,7 @@ fn gn_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, n: &Notice) -> El {
 }
 fn notice_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, a: NoticeArgs<'_>) -> El {
     h.downcast_ref::<S>().map_or_else(rune::el, |s| {
-        turn_errors::notice_in_row_impl(s, p, a.row_key, a.notice, a.alongside, a.from, a.run)
+        turn_errors::notice_in_row_impl(s, p, a.session, a.row_key, a.notice, a.alongside, a.from, a.run)
     })
 }
 

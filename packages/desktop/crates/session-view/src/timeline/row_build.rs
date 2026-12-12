@@ -117,7 +117,7 @@ impl RowSpec {
     fn notice_el<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> El {
         let (alongside, from, run, pt) = meta;
         let top = if crate::turn_errors::is_divider(n) { 0.0 } else { pt };
-        col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, alongside.and_then(|j| notice_at(t, j)), from.and_then(|j| notice_at(t, j)), run))
+        col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &t.session, &self.key, n, alongside.and_then(|j| notice_at(t, j)), from.and_then(|j| notice_at(t, j)), run))
     }
 
     /// Memoizes a row at its own root key (`self.key`) with highlight, `marks.attach_row`, and
@@ -579,7 +579,7 @@ mod ops {
         fn pending_notice_el(&self, p: &Pal, session: &str, key: &str, id: &str, (subagent, pt): (bool, f32)) -> El {
             match <S as TimelineHost>::inbox_for(self, session).and_then(|i| i.waiting_notices().find(|n| n.id.as_str() == id)) {
                 Some(n) if subagent => crate::turns::subagent_row(self, p, session, &crate::turns::Step::Notice(n), 0).pt(pt),
-                Some(n) => col().w_full().pt(pt).child(crate::turn_errors::notice_in_row(self, p, key, n, None, None, Run::default())),
+                Some(n) => col().w_full().pt(pt).child(crate::turn_errors::notice_in_row(self, p, session, key, n, None, None, Run::default())),
                 None => col(),
             }
         }

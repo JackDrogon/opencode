@@ -250,8 +250,9 @@ impl session_view::dock::DockHost for App {
             return Some(title.to_owned());
         }
         let agent = info.agent.trim();
-        (!agent.is_empty()).then(|| opencode_kit::model::capitalize(agent))
+        (!agent.is_empty()).then(|| self.dock_agent_display_name(id, agent))
     }
+    fn dock_agent_display_name(&self, session: &str, id: &str) -> String { session_view::TimelineHost::agent_display_name(self, session, id) }
     fn dock_auto_accept(&self, session: &str) -> bool {
         self.auto_accepts(session)
     }

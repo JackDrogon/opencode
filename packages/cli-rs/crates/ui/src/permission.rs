@@ -1,3 +1,4 @@
+use opencode_api_types::AgentInfo;
 use serde_json::{Map, Value};
 
 use crate::tool_info::{
@@ -23,6 +24,18 @@ pub fn presentation(
     input: &Value,
     tool_metadata: &Value,
     format_path: &dyn Fn(&str) -> String,
+) -> Presentation {
+    presentation_with_agents(action, resources, request_metadata, input, tool_metadata, format_path, &[])
+}
+
+pub fn presentation_with_agents(
+    action: &str,
+    resources: &[String],
+    request_metadata: Option<&indexmap::IndexMap<String, Value>>,
+    input: &Value,
+    tool_metadata: &Value,
+    format_path: &dyn Fn(&str) -> String,
+    agents: &[AgentInfo],
 ) -> Presentation {
     let raw_input = input;
     let input = ToolInput::json(input);
@@ -89,7 +102,7 @@ pub fn presentation(
             let agent = input.agent().non_empty().or(input.subagent_type().non_empty()).unwrap_or("general");
             Presentation {
                 icon: "#",
-                title: format!("{} Subagent", crate::tool_info::titlecase(agent)),
+                title: format!("{} Subagent", crate::agent::display_name(agent, agents)),
                 lines: input
                     .description()
                     .non_empty()

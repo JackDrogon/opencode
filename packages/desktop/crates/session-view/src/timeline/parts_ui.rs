@@ -437,12 +437,13 @@ impl ReplyIdentity {
 pub(in crate::timeline) fn reply_identity(
     message: &Message,
     narrow: bool,
+    agent_name: &dyn Fn(&str) -> String,
     model_name: &dyn Fn(&model::ModelRef) -> Option<String>,
 ) -> Option<ReplyIdentity> {
     let Message::Assistant(step) = message else {
         return None;
     };
-    let agent = step.agent.as_deref().map(str::trim).filter(|id| !id.is_empty()).map(model::capitalize);
+    let agent = step.agent.as_deref().map(str::trim).filter(|id| !id.is_empty()).map(agent_name);
     // On narrow timelines, prefer the agent when both labels won't fit.
     let model = step
         .model

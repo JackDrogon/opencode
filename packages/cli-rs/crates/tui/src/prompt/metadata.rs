@@ -8,9 +8,9 @@ use opencode_api::generated::{
 };
 use opencode_store::location::{Catalog as Read, Location};
 use opencode_store::{Data, Parts, State, Task};
+use opencode_tui_ui::locale::{string_width, truncate_width};
 use opencode_tui_ui::theme::Theme;
 use opentui::prelude::*;
-use unicode_width::UnicodeWidthStr;
 
 use super::editor::Mode;
 
@@ -300,16 +300,19 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
         Display { auto: false, ..full.clone() },
         Display { auto: false, provider: String::new(), ..full },
     ];
-    if let Some(fit) = candidates.into_iter().find(|candidate| flat(candidate).width() <= width) {
+    if let Some(fit) = candidates.into_iter().find(|candidate| string_width(&flat(candidate)) <= width) {
         return fit;
     }
-    let prefix = agent.as_ref().map_or(0, |agent| format!("{agent} · ").width());
-    let suffix = display.variant.as_ref().map_or(0, |variant| format!(" · {variant}").width())
-        + display.limit.as_ref().map_or(0, |(limit, _)| format!("  {limit}").width());
+
+    let suffix = display.variant.as_ref().map_or(0, |variant| 3 + string_width(variant))
+        + display.limit.as_ref().map_or(0, |(limit, _)| 2 + string_width(limit));
+    let min_model_width = 9;
+    let agent = agent.map(|agent| truncate(&agent, width.saturating_sub(min_model_width + 3 + suffix).max(4)));
+    let prefix = agent.as_ref().map_or(0, |agent| string_width(agent) + 3);
     Display {
         agent,
         auto: false,
-        model: truncate(&display.model, width.saturating_sub(prefix + suffix).max(9)),
+        model: truncate(&display.model, width.saturating_sub(prefix + suffix).max(min_model_width)),
         provider: String::new(),
         free: false,
         variant: display.variant.clone(),
@@ -351,17 +354,14 @@ fn flat(layout: &Display) -> String {
 
 /// `Locale.truncateWidth(text, width)` with the trailing space before `…` dropped.
 fn truncate(text: &str, width: usize) -> String {
-    if text.width() <= width {
+    if string_width(text) <= width {
         return text.to_owned();
     }
-    let mut out = String::new();
-    for character in text.chars() {
-        if format!("{out}{character}").width() + 1 > width {
-            break;
-        }
-        out.push(character);
+    let truncated = truncate_width(text, width);
+    match truncated.strip_suffix('…') {
+        Some(prefix) if prefix.ends_with(char::is_whitespace) => format!("{}…", prefix.trim_end()),
+        _ => truncated,
     }
-    format!("{}…", out.trim_end())
 }
 
 #[cfg(test)]
@@ -396,7 +396,7 @@ mod tests {
         // `auto` goes first.
         let auto = Display { auto: true, ..full };
         assert!(layout(80, 100, &auto).auto);
-        let tight = layout(flat(&auto).width() - 1, 100, &auto);
+        let tight = layout(string_width(&flat(&auto)) - 1, 100, &auto);
         assert!(!tight.auto);
         assert_eq!(tight.provider, "OpenCode / Anthropic");
     }
@@ -419,7 +419,7 @@ mod tests {
     fn layout_drops_free_before_auto_and_checks_word_boundary() {
         let free = Display { auto: true, free: true, ..display("Big Pickle", "OpenCode", None) };
         assert_eq!(flat(&free), "Build auto · Big Pickle OpenCode · Free");
-        let tight = layout(flat(&free).width() - 1, 100, &free);
+        let tight = layout(string_width(&flat(&free)) - 1, 100, &free);
         assert!(!tight.free && tight.auto);
         assert!(!layout(80, 40, &free).free);
         assert!(ends_with_free_word("Iceman Free ") && ends_with_free_word("Big-free") && ends_with_free_word("FREE"));

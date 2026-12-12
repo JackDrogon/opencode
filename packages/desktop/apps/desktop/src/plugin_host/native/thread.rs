@@ -19,7 +19,7 @@ pub(crate) struct Threads(HashMap<String, Thread>);
 enum Thread {
     Opening,
     Failed(String),
-    Open { selection: Selection, edit: Box<TextEdit>, phase: Phase },
+    Open { parent: String, selection: Selection, edit: Box<TextEdit>, phase: Phase },
 }
 
 enum Phase {
@@ -39,6 +39,13 @@ pub(crate) fn contains(s: &App, id: &str) -> bool {
 
 pub(crate) fn is_open(s: &App, id: &str) -> bool {
     s.kernel.slots.try_untracked(&THREADS).is_some_and(|threads| matches!(threads.0.get(id), Some(Thread::Open { .. })))
+}
+
+pub(crate) fn parent<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    let Thread::Open { parent, .. } = s.kernel.slots.try_untracked(&THREADS)?.0.get(id)? else {
+        return None;
+    };
+    Some(parent.as_str())
 }
 
 pub(crate) fn refresh(s: &App, id: &str) {
@@ -78,6 +85,7 @@ fn open(s: &mut App, parent: String, id: String) {
             };
             let data = &info["data"];
             *slot = Thread::Open {
+                parent,
                 selection: Selection {
                     model: ModelRef::parse(&data["model"]),
                     agent: data["agent"].as_str().unwrap_or_default().to_owned(),
@@ -144,7 +152,7 @@ fn write(s: &mut App, id: &str, action: Write) {
             Write::Stopping => srv.stop(&id).await.map(|_| ()),
         };
         Box::new(move |s: &mut App, _: &mut Tx| {
-            let Some(Thread::Open { phase, edit, selection }) = s.kernel.slots.get_mut(&THREADS).0.get_mut(&id) else { return };
+            let Some(Thread::Open { phase, edit, selection, .. }) = s.kernel.slots.get_mut(&THREADS).0.get_mut(&id) else { return };
             *phase = Phase::Ready;
             match result {
                 Ok(()) => {
@@ -169,7 +177,7 @@ pub(crate) fn view(s: &App, p: &Pal, parent: &str, id: &str, width: f32, tip: El
         s.later(Box::new(move |s, _| open(s, parent, id)));
         return body;
     };
-    let Thread::Open { selection, edit, phase } = thread else {
+    let Thread::Open { selection, edit, phase, .. } = thread else {
         if let Thread::Failed(reason) = thread {
             let id = id.to_owned();
             return body.padding(16.0).child(text(reason.clone()).color(p.muted).wrap())

@@ -379,6 +379,12 @@ impl SessionMenuHost for App {
             .collect()
     }
 
+    fn agent_display_names(&self, session_id: &str) -> std::collections::HashMap<String, String> {
+        let dir = self.session_untracked(session_id).map(|i| i.directory.as_str()).unwrap_or_default();
+        let cid = crate::connect::ConnectHost::picker_reads(self).agent_content_id(dir);
+        self.composer_ext.pickers.agent_display_names_at(cid)
+    }
+
     fn save_file(&mut self, options: FileDialogOptions, tx: &mut Tx, on_done: SaveFileDone) {
         #[cfg(not(target_arch = "wasm32"))]
         tx.save_file(options, move |s: &mut App, answer, tx| {

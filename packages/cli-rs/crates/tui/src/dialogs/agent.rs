@@ -1,5 +1,7 @@
 //! Agent picker.
 
+use opencode_tui_ui::agent::display_name;
+
 use crate::local::Local;
 use crate::prelude::*;
 
@@ -10,7 +12,8 @@ pub fn show(local: &Rc<Local>) {
                 .agents()
                 .into_iter()
                 .map(|agent| {
-                    let option = SelectOption::new(agent.id.0.clone(), agent.id.0);
+                    let label = display_name(agent.id.as_str(), std::slice::from_ref(&agent));
+                    let option = SelectOption::new(label, agent.id.0.clone()).search_text(agent.id.0);
                     match agent.description {
                         Some(description) => option.description(description),
                         None => option,

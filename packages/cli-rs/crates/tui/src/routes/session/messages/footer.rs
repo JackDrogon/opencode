@@ -4,7 +4,7 @@ use opencode_api::generated::{
     ModelRef, SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantFinish,
 };
 use opencode_store::{MessageKey, Transcript};
-use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent, titlecase};
+use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent};
 
 use super::super::copy;
 use super::errors::StepError;
@@ -79,7 +79,7 @@ impl Footer {
         let settled = ends_turn(message);
         let width = cx.width;
         let agent = if message.error.is_some() { theme.text.muted } else { cx.agent_color(message.agent.as_str()) };
-        let mut spans = vec![Span::styled(titlecase(message.agent.as_str()), Style::new().fg(agent))];
+        let mut spans = vec![Span::styled(cx.agent_name(message.agent.as_str()), Style::new().fg(agent))];
         if width >= 28 {
             spans.push(Span::styled(format!(" · {}", cx.model_name(&message.model)), muted));
         }

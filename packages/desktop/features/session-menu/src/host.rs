@@ -336,6 +336,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn model_display_names(&self) -> std::collections::HashMap<(String, String), String> {
         std::collections::HashMap::new()
     }
+    /// Configured agent display names keyed by agent ID for `session_id`'s Markdown export.
+    fn agent_display_names(&self, _session_id: &str) -> std::collections::HashMap<String, String> {
+        std::collections::HashMap::new()
+    }
     /// Opens a native save-file dialog and delivers the chosen path (or cancellation/error) to `on_done`.
     fn save_file(&mut self, options: FileDialogOptions, tx: &mut Tx, on_done: SaveFileDone) {
         drop((options, tx, on_done));

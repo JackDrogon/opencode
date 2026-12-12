@@ -31,7 +31,17 @@ pub const SHEET: &str = "picker-drawer";
 /// The open picker's drawer, in a window `win_h` tall.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal, win_h: f32) -> Vec<El> {
     let Some(kind) = s.pickers().open() else { return Vec::new() };
-    let content = if kind == Kind::Model { models(s, p) } else { menu(s, p, kind) };
+    let content = match kind {
+        Kind::Model => models(s, p),
+        Kind::Agent => col()
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .gap(8.0)
+            .child(agent_search(s, p))
+            .child(menu(s, p, kind)),
+        _ => menu(s, p, kind),
+    };
     // The handle drags the sheet down as the narrow window's tabs and More drawers do
     // (`features/narrow/src/sheet.rs`), past halfway (or fast enough) closing it.
     let travel = rune::memo::layout_with(SHEET, |r| r[3]).unwrap_or(win_h);
@@ -55,6 +65,14 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal, win_h: f32) -> Vec<El> {
 fn dismiss<S: PickerHost>(s: &mut S, tx: &mut Tx) {
     tx.instant();
     s.close_picker(true);
+}
+
+pub(super) fn agent_search<S: PickerHost>(s: &S, p: &Pal) -> El {
+    let field = pop::search_field(p, "picker-search", &s.pickers().search, opencode_i18n::t!("common.search.placeholder"))
+        .on_edit(|s: &mut S| &mut s.pickers_mut().search)
+        .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
+        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
+    pop::search_row(p, "agent-search", field, Vec::new())
 }
 
 fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
@@ -289,6 +307,7 @@ pub(crate) const fn menu_scroll_key(kind: Kind) -> &'static str {
 /// The agent's, effort's, or speed's choices as a drawer's card (`session-mobile-view-options`' look).
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
+    let active = (kind == Kind::Agent).then(|| s.picker_active()).flatten();
     let list = s.picker_items().into_iter().fold(
         col()
             .key("picker-drawer-options")
@@ -300,6 +319,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
         |list, item| {
             let pick = item.key.clone();
             let on = item.key == selected;
+            let lit = on || active.as_deref() == Some(pick.as_str());
             list.child(
                 with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
@@ -315,7 +335,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                     .radius(4.0)
                     .focusable(true)
                     .focus_inset(p)
-                    .fill(if on { p.pressed } else { rune::Color::TRANSPARENT })
+                    .fill(if lit { p.pressed } else { rune::Color::TRANSPARENT })
                     .hover(if on { rune::Color::TRANSPARENT } else { p.hover })
                     .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
                     .child(text(item.label.clone()).font(MENU).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))

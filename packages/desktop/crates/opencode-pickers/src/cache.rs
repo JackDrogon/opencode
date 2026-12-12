@@ -319,6 +319,31 @@ impl PickerCatalog {
 }
 
 impl Pickers {
+    /// Resolve from the displayed session's catalog without projecting it into the composer.
+    pub fn agent_display_name_at(&self, content_id: Option<u64>, id: &str) -> String {
+        let cat = self.catalog_untracked();
+        if content_id.unwrap_or(0) == cat.cache.active_agents {
+            return cat.agents.display_name(id).into_owned();
+        }
+        let agents = content_id
+            .and_then(|cid| cat.cache.agents.entries.iter().find(|entry| entry.key == cid))
+            .map(|entry| super::SharedAgents(Arc::clone(&entry.value)))
+            .unwrap_or_default();
+        agents.display_name(id).into_owned()
+    }
+
+    /// Snapshot of configured agent display names for the catalog identified by `content_id`.
+    pub fn agent_display_names_at(&self, content_id: Option<u64>) -> std::collections::HashMap<String, String> {
+        let cat = self.catalog_untracked();
+        if content_id.unwrap_or(0) == cat.cache.active_agents {
+            return cat.agents.0.names.clone();
+        }
+        content_id
+            .and_then(|cid| cat.cache.agents.entries.iter().find(|entry| entry.key == cid))
+            .map(|entry| entry.value.names.clone())
+            .unwrap_or_default()
+    }
+
     fn try_apply_simple_slice<V: Shrinkable>(
         &mut self,
         content_id: u64,
@@ -563,8 +588,7 @@ impl Pickers {
         if self.try_apply_cached_agents(content_id) {
             return;
         }
-        let (agents, agent_models) = parse_agents_value(agents);
-        let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models });
+        let arc = global_agents().intern(content_id, parse_agents_value(agents));
         self.install_agents_arc(content_id, arc);
     }
 
@@ -578,8 +602,7 @@ impl Pickers {
         if self.try_apply_cached_agents(content_id) {
             return;
         }
-        let (agents, agent_models) = parse_agents_str(raw);
-        let arc = global_agents().intern(content_id, ParsedAgents { agents, agent_models });
+        let arc = global_agents().intern(content_id, parse_agents_str(raw));
         self.install_agents_arc(content_id, arc);
     }
 

@@ -243,7 +243,7 @@ impl Chrome {
                     .map(|info| (info.id.clone(), super::title(info)))
                     .collect(),
                 title: super::title(info),
-                agent: super::agent(info),
+                agent: super::agent(state, info),
                 model: None,
                 siblings: (index + 1, siblings.len()),
                 glyph,

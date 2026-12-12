@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{ModelInfo, SessionMessageAssistant, SessionMessageAssistantContentItem};
 use opencode_store::SessionStatus;
-use opencode_tui_ui::tool_info::{SubagentInput, ToolKind, titlecase};
+use opencode_tui_ui::tool_info::{SubagentInput, ToolKind};
 
 use super::super::model_label::with_variant;
 use super::dispatch::{ICON_WIDTH, Inline, InlineTool, Props, Status};
@@ -86,7 +86,7 @@ impl Subagent {
             .update(cx, key.and_then(|key| cx.assistant(key)).is_some_and(|message| is_last(message, &props.part.id)));
 
         let description = input.description().str();
-        let agent = titlecase(input.agent().str().or(input.subagent_type().str()).unwrap_or("General"));
+        let agent = cx.agent_name(input.agent().str().or(input.subagent_type().str()).unwrap_or("general"));
         let prefix = if continuation { "Continue " } else { "" };
         let find = |provider: &str, model: &str| cx.tui.local.find_model(cx.models, provider, model);
         let model = model_label(input.model().str(), find).map(|model| format!(" · {model}")).unwrap_or_default();

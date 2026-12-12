@@ -76,9 +76,12 @@ impl<'a> JsonScanner<'a> {
                 }
                 Ok(())
             })?;
-            if mode.as_deref() == Some("subagent") || hidden.unwrap_or(false) { return Ok(()); }
             let agent = RawAgent {
-                id: id.as_deref(), name: name.as_deref(), native,
+                id: id.as_deref(),
+                name: name.as_deref(),
+                subagent: mode.as_deref() == Some("subagent"),
+                hidden: hidden.unwrap_or(false),
+                native,
                 model_id: mid.as_deref(), model_provider: mprov.as_deref(), model_variant: mvar.as_deref(),
             };
             write_slim_agent_item(&mut arr, &agent).map_err(json_err)

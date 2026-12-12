@@ -5,7 +5,7 @@ mod keys;
 mod models;
 mod selection;
 
-use opencode_kit::model::{ModelRef, capitalize, effort_label};
+use opencode_kit::model::{ModelRef, effort_label};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, cycle};
 use rune::{El, Ime, KeyEvent, Side, TextEdit, Tx};
@@ -142,7 +142,11 @@ fn picker_active_ops(s: &dyn ops::HostOps) -> Option<String> {
             pk.active.resolve(items.iter().map(|i| i.key.as_str()))
         }
     } else {
-        pk.menu.menu_active().filter(|k| items.iter().any(|i| i.key == *k)).map(str::to_owned)
+        let active = pk.menu.menu_active().filter(|k| items.iter().any(|i| i.key == *k));
+        let searching = pk.open() == Some(Kind::Agent) && !pk.search.text.trim().is_empty();
+        active.or_else(|| {
+            if searching { items.iter().next().map(|item| item.key.as_str()) } else { None }
+        }).map(str::to_owned)
     }
 }
 
@@ -156,8 +160,13 @@ fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mu
         }
         menu::Effect::Focus { key, ring, scroll_option } => {
             s.composer_edit_mut().focused = false;
-            if let Some(opt) = scroll_option { tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}")); }
-            tx.focus(key, ring);
+            if let Some(opt) = scroll_option {
+                tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}"));
+            }
+            // Filtering stays editable even while arrows or hover highlight a result.
+            if s.pickers().open() != Some(Kind::Agent) {
+                tx.focus(key, ring);
+            }
         }
         menu::Effect::ReturnTrigger { key, ring } => {
             if key == Kind::Agent.key() && !s.picker_show_agent() {
@@ -408,9 +417,15 @@ pub trait PickerHost: Sized + 'static {
                     || models::model_items(pk, &selection.model.key(), in_drawer),
                 )
             }
-            Kind::Agent => PickerItems::from_vec(
-                pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
-            ),
+            Kind::Agent => {
+                let agents = &pk.catalog.agents;
+                let query = if pk.open() == Some(Kind::Agent) { pk.search.text.trim() } else { "" };
+                PickerItems::from_vec(agents.iter().filter_map(|id| {
+                    let label = agents.display_name(id);
+                    (query.is_empty() || super::search::score(query, &[label.as_ref(), id.as_str()]).is_some())
+                        .then(|| Item::new(id.clone(), label.into_owned()))
+                }).collect())
+            }
             Kind::Effort => {
                 let variants = pk.catalog.models.find_first_ref(&selection.model.provider, &selection.model.id);
                 if self.picker_uses_presets() {
@@ -547,6 +562,10 @@ pub trait PickerHost: Sized + 'static {
             pk.active.clear();
         }
         self.apply_menu_effect(eff, tx);
+        if opening_agent {
+            self.pickers_mut().search.focused = true;
+            tx.focus("picker-search", false);
+        }
         if opening_model {
             self.picker_model_opening(tx);
             if self.picker_model_presets() {

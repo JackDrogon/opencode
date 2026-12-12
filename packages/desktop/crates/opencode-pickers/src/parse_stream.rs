@@ -77,9 +77,8 @@ impl Pickers {
 
     /// Streams `/api/agent` JSON directly from `&str` without building a `serde_json::Value` DOM.
     pub fn load_agents_str(&mut self, raw: &str) {
-        let (agents, agent_models) = parse_agents_str(raw);
         let cat = &mut *self.catalog;
-        cat.set_agents_arc(Arc::new(ParsedAgents { agents, agent_models }));
+        cat.set_agents_arc(Arc::new(parse_agents_str(raw)));
         cat.cache.active_agents = 0;
     }
 
@@ -163,20 +162,23 @@ enum AgentParseMode { Live, Fixture }
 
 struct AgentsVisitor(AgentParseMode);
 impl<'de> Visitor<'de> for AgentsVisitor {
-    lenient_arms!((Box<[String]>, HashMap<String, ModelRef>), (Box::new([]), HashMap::new()));
+    lenient_arms!(ParsedAgents, ParsedAgents::default());
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         strict_drain_map(map)?;
-        Ok((Box::new([]), HashMap::new()))
+        Ok(ParsedAgents::default())
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut list = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        let mut agent_models = HashMap::new();
+        let mut catalog = ParsedAgents::default();
         match self.0 {
             AgentParseMode::Live => {
                 while let Some(a) = seq.next_element::<WireAgent>()? {
+                    let Some(id) = a.id.or_else(|| a.name.clone()) else { continue };
+                    if let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty() && *n != id) {
+                        catalog.names.insert(id.clone(), tight_string(name));
+                    }
                     if a.subagent || a.hidden { continue; }
-                    let Some(id) = a.id.or(a.name) else { continue };
-                    if let Some(model) = a.model { agent_models.insert(id.clone(), model); }
+                    if let Some(model) = a.model { catalog.agent_models.insert(id.clone(), model); }
                     list.push(id);
                 }
             }
@@ -186,26 +188,27 @@ impl<'de> Visitor<'de> for AgentsVisitor {
                 }
             }
         }
-        Ok((list.into_boxed_slice(), agent_models))
+        catalog.agents = list.into_boxed_slice();
+        Ok(catalog)
     }
 }
 
-pub(super) fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
-    decode_str(raw, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
+pub(super) fn parse_agents_str(raw: &str) -> ParsedAgents {
+    decode_str(raw, AgentsVisitor(AgentParseMode::Live), ParsedAgents::default)
 }
 
-pub(super) fn parse_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
+pub(super) fn parse_agents_value(agents: &Value) -> ParsedAgents {
     let Ok(raw) = serde_json::to_string(agents) else {
-        return (Box::new([]), HashMap::new());
+        return ParsedAgents::default();
     };
     parse_agents_str(&raw)
 }
 
-pub(super) fn parse_fixture_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
+pub(super) fn parse_fixture_agents_value(agents: &Value) -> ParsedAgents {
     let Ok(raw) = serde_json::to_string(agents) else {
-        return (Box::new([]), HashMap::new());
+        return ParsedAgents::default();
     };
-    decode_str(&raw, AgentsVisitor(AgentParseMode::Fixture), || (Box::new([]), HashMap::new()))
+    decode_str(&raw, AgentsVisitor(AgentParseMode::Fixture), ParsedAgents::default)
 }
 
 // ── `/api/config` ────────────────────────────────────────────────────────────────────────────────

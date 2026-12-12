@@ -1,5 +1,6 @@
 //! Zero-copy `Arc`-backed view wrappers over the parsed picker catalog slices.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -337,6 +338,16 @@ impl Deref for SharedAgents {
     type Target = [String];
     #[inline]
     fn deref(&self) -> &[String] { &self.0.agents }
+}
+
+impl SharedAgents {
+    /// The configured name or a readable ID. Lookup includes agents excluded from the picker.
+    pub fn display_name(&self, id: &str) -> Cow<'_, str> {
+        self.0.names.get(id).map_or_else(
+            || Cow::Owned(opencode_kit::model::agent_id_label(id)),
+            |name| Cow::Borrowed(name.as_str()),
+        )
+    }
 }
 
 /// Shared read-only view of agent-configured default models.

@@ -402,9 +402,8 @@ impl Pickers {
         }
         // A fixture may name its providers too, as the server's `/api/provider` does.
         self.load_providers(&fixture["providers"]);
-        let (agents, agent_models) = parse_stream::parse_fixture_agents_value(&fixture["agents"]);
         let cat = &mut *self.catalog;
-        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models }));
+        cat.set_agents_arc(Arc::new(parse_stream::parse_fixture_agents_value(&fixture["agents"])));
     }
 
     /// The server's `/api/provider`: the name a model's group header says, where `/api/model`
@@ -467,9 +466,8 @@ impl Pickers {
     }
 
     pub fn load_agents(&mut self, agents: &Value) {
-        let (agents, agent_models) = parse_stream::parse_agents_value(agents);
         let cat = &mut *self.catalog;
-        cat.set_agents_arc(Arc::new(shared::ParsedAgents { agents, agent_models }));
+        cat.set_agents_arc(Arc::new(parse_stream::parse_agents_value(agents)));
         cat.cache.active_agents = 0;
     }
 
@@ -554,6 +552,7 @@ impl Pickers {
     /// `query.change`, whose answer opens on `keys[0]`).
     pub fn query_changed(&mut self) {
         self.active.step(opencode_ui::popover::HighlightEvent::QueryChanged);
+        menu::step(&mut self.menu, menu::Event::QueryChanged);
         // Close any inline-portaled header menu so filtering out its trigger never leaves stale
         // menu state intercepting keyboard navigation or Escape.
         self.header_menu.close();

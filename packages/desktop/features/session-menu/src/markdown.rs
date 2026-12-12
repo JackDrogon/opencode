@@ -12,11 +12,12 @@ const MIN_YEAR: i32 = (i32::MIN >> 13) + 1;
 const MAX_YEAR: i32 = (i32::MAX >> 13) - 1;
 
 /// Renders an export's `{ info, messages }` as the TUI's full Markdown transcript, using
-/// `model_name` to resolve catalog display names for assistant reply headings.
+/// `model_name` and `agent_name` to resolve catalog display names for assistant reply headings.
 pub fn render<'a>(
     info: &Value,
     messages: &[Value],
     model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+    agent_name: &(dyn Fn(&str) -> Option<&'a str> + 'a),
 ) -> String {
     let mut out = String::new();
     let time = |key: &str| locale_string(info["time"][key].as_f64().unwrap_or(f64::NAN));
@@ -29,7 +30,11 @@ pub fn render<'a>(
         time("updated"),
     )
     .ok();
-    for (index, body) in messages.iter().filter_map(|message| message_markdown(message, model_name)).enumerate() {
+    for (index, body) in messages
+        .iter()
+        .filter_map(|message| message_markdown(message, model_name, agent_name))
+        .enumerate()
+    {
         if index > 0 {
             out.push_str("\n\n---\n\n");
         }
@@ -101,6 +106,7 @@ fn locale_string(ms: f64) -> String {
 fn message_markdown<'a>(
     message: &Value,
     model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+    agent_name: &(dyn Fn(&str) -> Option<&'a str> + 'a),
 ) -> Option<String> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match message["type"].as_str()? {
@@ -124,7 +130,7 @@ fn message_markdown<'a>(
             if content.is_empty() {
                 return None;
             }
-            let heading = assistant_heading(message, model_name);
+            let heading = assistant_heading(message, model_name, agent_name);
             Some(format!("## {heading}\n\n{}", content.join("\n\n")))
         }
         _ => None,
@@ -134,8 +140,13 @@ fn message_markdown<'a>(
 fn assistant_heading<'a>(
     message: &Value,
     model_name: &(dyn Fn(&str, &str) -> Option<&'a str> + 'a),
+    agent_name: &(dyn Fn(&str) -> Option<&'a str> + 'a),
 ) -> String {
-    let agent = message["agent"].as_str().filter(|s| !s.is_empty()).map(opencode_kit::model::capitalize);
+    let agent = message["agent"].as_str().filter(|s| !s.is_empty()).map(|id| {
+        agent_name(id)
+            .map(str::to_owned)
+            .unwrap_or_else(|| opencode_kit::model::agent_id_label(id))
+    });
     let model = model_label(&message["model"], model_name);
     match (agent, model) {
         (Some(agent), Some(model)) => format!("Assistant ({agent} · {model})"),

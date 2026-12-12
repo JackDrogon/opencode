@@ -361,6 +361,10 @@ pub trait TimelineHost: Sized + 'static {
     fn switch_model(&mut self, _tx: &mut Tx) {}
     /// Returns focus to the composer after a keyboard-triggered Jump to latest (`virtualizer.tsx:1171`).
     fn focus_composer(&mut self, _tx: &mut Tx) {}
+    fn agent_display_name(&self, _session: &str, id: &str) -> String {
+        opencode_kit::model::agent_id_label(id)
+    }
+    fn agent_catalog_version(&self, _session: &str) -> u64 { 0 }
     fn model_name(&self, model: &ModelRef) -> String {
         if model.id.is_empty() {
             model.provider.clone()

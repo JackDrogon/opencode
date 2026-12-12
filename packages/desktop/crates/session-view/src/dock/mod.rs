@@ -76,6 +76,9 @@ pub trait DockHost: ComposerHost {
     fn dock_session_label(&self, _id: &str) -> Option<String> {
         None
     }
+    fn dock_agent_display_name(&self, _session: &str, id: &str) -> String {
+        opencode_kit::model::agent_id_label(id)
+    }
     /// Whether permissions for `session` are answered without asking.
     fn dock_auto_accept(&self, _session: &str) -> bool {
         false

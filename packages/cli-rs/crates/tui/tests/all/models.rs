@@ -247,8 +247,8 @@ fn closing_the_model_and_usage_dialogs_frees_their_rows() {
 fn agent_and_variant_dialogs_match_typescript() {
     let kit = kit(90, 34);
     agent::show(&kit.local);
-    kit.wait_for("plan");
-    support::wait_fixture(&kit.app, "E.16/agent");
+    kit.wait_for("Plan Plans without editing");
+    assert!(kit.app.text().contains("▪ Build The default agent"));
     variant::show(&kit.local);
     kit.wait_for("high");
     support::wait_fixture(&kit.app, "E.16/variant");

@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::super::model_label;
 use super::list::Context;
-use opencode_tui_ui::locale::{titlecase, truncate_width};
+use opencode_tui_ui::locale::truncate_width;
 
 use crate::prelude::*;
 
@@ -68,7 +68,7 @@ impl Notice {
     }
 
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageInfo) {
-        let line = line(message, cx.models, cx.content_width());
+        let line = line(message, cx);
         if self.0.rendered.borrow().as_ref() == Some(&line) {
             return;
         }
@@ -127,22 +127,22 @@ impl Inner {
     }
 }
 
-fn line(message: &SessionMessageInfo, models: &[ModelInfo], width: usize) -> Line {
+fn line(message: &SessionMessageInfo, cx: &Context<'_>) -> Line {
     match message {
         SessionMessageInfo::Skill(skill) => {
             Line::Inline { icon: "→", text: format!("Skill {}", skill.name.as_str()) }
         }
         SessionMessageInfo::AgentSwitched(switched) => {
-            let agent = titlecase(switched.agent.as_str());
+            let agent = cx.agent_name(switched.agent.as_str());
             Line::Plain(match &switched.previous {
                 Some(previous) if *previous != switched.agent => {
-                    format!("Switched agent from {} to {agent}", titlecase(previous.as_str()))
+                    format!("Switched agent from {} to {agent}", cx.agent_name(previous.as_str()))
                 }
                 _ => format!("Switched agent to {agent}"),
             })
         }
         SessionMessageInfo::ModelSwitched(switched) => {
-            Line::Plain(switch_label(&switched.model, models, switched.previous.as_ref()))
+            Line::Plain(switch_label(&switched.model, cx.models, switched.previous.as_ref()))
         }
         SessionMessageInfo::LocationSwitched(switched) => Line::Moved(switched.location.directory.to_string()),
         SessionMessageInfo::System(system) => Line::Inline {
@@ -169,7 +169,7 @@ fn line(message: &SessionMessageInfo, models: &[ModelInfo], width: usize) -> Lin
             let actor = match source.as_deref() {
                 Some("shell") => "Shell".to_owned(),
                 Some("codemode") => "Script".to_owned(),
-                _ => titlecase(meta("agent").as_deref().unwrap_or("Subagent")),
+                _ => cx.agent_name(meta("agent").as_deref().unwrap_or("Subagent")),
             };
             let status = match state.as_deref() {
                 Some("completed") | None => "finished",
@@ -193,8 +193,10 @@ fn line(message: &SessionMessageInfo, models: &[ModelInfo], width: usize) -> Lin
                 text
             };
             let separator = if subagent { ": " } else { " · " };
-            let suffix =
-                truncate_width(&format!("{separator}{description}"), width.saturating_sub(3 + heading.width()));
+            let suffix = truncate_width(
+                &format!("{separator}{description}"),
+                cx.content_width().saturating_sub(3 + heading.width()),
+            );
             let child = if source.as_deref() == Some("subagent") { meta("childID") } else { None };
             Line::Completion { heading, suffix, state, child }
         }

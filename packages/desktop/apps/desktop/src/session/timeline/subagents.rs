@@ -420,6 +420,9 @@ impl SubagentsHost for App {
         })
     }
     fn subagent_waiting(&self, id: &str) -> bool { session_view::TimelineHost::subagent_waiting(self, id) }
+    fn subagent_agent_display_name(&self, session: &str, id: &str) -> String {
+        session_view::TimelineHost::agent_display_name(self, session, id)
+    }
     fn subagent_failed(&self, id: &str) -> bool { self.kernel.slots.get(&SUBAGENT_FAILURES).contains(self.server_scope(), id) }
     fn subagent_failures_untracked(&self) -> Option<&SubagentFailures> { Some(self.kernel.slots.untracked(&SUBAGENT_FAILURES)) }
     fn subagent_failures_mut(&mut self) -> Option<&mut SubagentFailures> { Some(self.kernel.slots.get_mut(&SUBAGENT_FAILURES)) }

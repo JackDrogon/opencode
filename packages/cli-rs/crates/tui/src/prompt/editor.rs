@@ -886,7 +886,10 @@ impl Inner {
                 let (model, provider) = catalog.labels(selection.model.as_ref());
                 let free = catalog.is_free_label(selection.model.as_ref(), &model);
                 Display {
-                    agent: Some(opencode_tui_ui::tool_info::titlecase(selection.agent.id.as_str())),
+                    agent: Some(opencode_tui_ui::agent::display_name(
+                        selection.agent.id.as_str(),
+                        std::slice::from_ref(&selection.agent),
+                    )),
                     auto: tui.config().permissions == Permissions::Autoaccept,
                     model,
                     provider,

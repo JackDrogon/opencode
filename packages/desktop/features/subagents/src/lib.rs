@@ -158,6 +158,9 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn subagent_model(&self, _id: &str) -> Option<SubagentModel> {
         None
     }
+    fn subagent_agent_display_name(&self, _session: &str, id: &str) -> String {
+        opencode_kit::model::agent_id_label(id)
+    }
     /// Whether subagent `id`, or a session below it, waits on a permission or question.
     fn subagent_waiting(&self, _id: &str) -> bool {
         false

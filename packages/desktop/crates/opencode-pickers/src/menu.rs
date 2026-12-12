@@ -120,10 +120,12 @@ pub enum Event<'a> {
         items: &'a [String],
     },
     Close(CloseReason),
+    QueryChanged,
     Hover(String),
     Step {
         step: i64,
         items: &'a [String],
+        initial: Option<&'a str>,
     },
     Jump {
         last: bool,
@@ -205,6 +207,12 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effect {
                 },
             }
         }
+        Event::QueryChanged => {
+            if let State::Menu { kind: MenuKind::Agent, active, .. } = state {
+                *active = None;
+            }
+            Effect::None
+        }
         Event::Hover(key) => match state {
             State::Menu { active, .. } => {
                 let focus_key = ["option-", key.as_str()].concat();
@@ -213,10 +221,10 @@ pub fn step(state: &mut State, event: Event<'_>) -> Effect {
             }
             _ => Effect::None,
         },
-        Event::Step { step: delta, items } => match state {
+        Event::Step { step: delta, items, initial } => match state {
             State::Menu { active, .. } if !items.is_empty() => {
                 let len = items.len();
-                let next_idx = match active.as_ref().and_then(|cur| items.iter().position(|k| k == cur)) {
+                let next_idx = match active.as_deref().or(initial).and_then(|cur| items.iter().position(|k| k == cur)) {
                     Some(at) => (at as i64 + delta).rem_euclid(len as i64) as usize,
                     None if delta >= 0 => 0,
                     None => len - 1,

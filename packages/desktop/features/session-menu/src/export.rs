@@ -143,10 +143,11 @@ pub fn export_session_as(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
     let fetched = on_server(host, server, |h| {
         let client = h.live_server().cloned()?;
         let model_names = (format == ExportFormat::Markdown).then(|| h.model_display_names());
-        Some((client, model_names))
+        let agent_names = (format == ExportFormat::Markdown).then(|| h.agent_display_names(id));
+        Some((client, model_names, agent_names))
     })
     .flatten();
-    let Some((client, model_names)) = fetched else {
+    let Some((client, model_names, agent_names)) = fetched else {
         return failed(host, &target, t!("toast.session.export.failed.description").to_owned());
     };
     let Some(deliver) = host.deliverer() else {
@@ -161,9 +162,11 @@ pub fn export_session_as(host: &mut dyn SessionMenuHost, server: &ServerKey, id:
                 let lookup = |provider: &str, id: &str| {
                     names.and_then(|map| map.get(&(provider.to_owned(), id.to_owned())).map(String::as_str))
                 };
+                let agents = agent_names.as_ref();
+                let agent_lookup = |id: &str| agents.and_then(|map| map.get(id).map(String::as_str));
                 (
                     opencode_kit::client::export_filename_with_ext(&info, &job.1, format.ext()),
-                    crate::markdown::render(&info, &messages, &lookup),
+                    crate::markdown::render(&info, &messages, &lookup, &agent_lookup),
                 )
             }),
         };

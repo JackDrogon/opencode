@@ -6,10 +6,14 @@ use opencode_api::generated::{
     PermissionID, PermissionReply, PermissionReplyInput, PermissionRequest, SessionMessageAssistantContentItem,
 };
 use opencode_local::cli_config::{DiffView as ConfigDiffView, Permissions};
-use opencode_store::State;
+use opencode_store::location::{Catalog, Location};
+use opencode_store::{Parts, State};
+use opencode_tui_ui::permission::presentation_with_agents;
 pub use opencode_tui_ui::permission::{Presentation, always_lines, presentation};
+use opencode_tui_ui::tool_info::ToolKind;
 use opentui::widget::{DiffView, Textarea};
 
+use crate::local::session_agents;
 use crate::prelude::*;
 
 const FULLSCREEN: &str = "permission.prompt.fullscreen";
@@ -163,7 +167,12 @@ impl Permission {
         // The family's info and requests, the asked request's messages, and a request no prompt shows yet.
         let autoaccept = tui.config().permissions == Permissions::Autoaccept;
         let content = Touched::SHAPE | Touched::CONTENT;
-        let asked = inner.prompt.borrow().request().map(|request| changes.has(&request.session_id, content));
+        let asked = inner.prompt.borrow().request().map(|request| {
+            changes.has(&request.session_id, content | Touched::INFO)
+                || (changes.any_location()
+                    && request_location(tui, request)
+                        .is_some_and(|location| changes.location_parts(&location, Parts::catalogs(&[Catalog::Agent]))))
+        });
         let waiting = || {
             let family = inner.family.borrow();
             tui.data.read(|state| family.iter().any(|id| !state.permissions(id).is_empty()))
@@ -206,7 +215,7 @@ impl Permission {
             return;
         }
         let refreshed = match (head, &mut *inner.prompt.borrow_mut()) {
-            (Some(head), Prompt::Asking { request, .. }) if changes.has(&head.session_id, content) => {
+            (Some(head), Prompt::Asking { request, .. }) if asked == Some(true) => {
                 *request = head;
                 true
             }
@@ -233,6 +242,10 @@ impl Drop for Permission {
 
 fn is_required(request: &PermissionRequest) -> bool {
     request.metadata.as_ref().and_then(|meta| meta.get("required")).is_some_and(|value| value == true)
+}
+
+fn request_location(tui: &Tui, request: &PermissionRequest) -> Option<Location> {
+    tui.data.read(|state| state.session(&request.session_id).map(|info| Location::from(&info.location)))
 }
 
 /// Is this call waiting on the session's first prompted permission request? Read from the supplied state so the
@@ -287,6 +300,12 @@ impl Inner {
             && tui.data.read(|state| state.message(session, message).is_none())
         {
             super::form::quiet(tui, tui.data.message_sync(session));
+        }
+        if let Some(request) = &request
+            && (request.session_id != self.session || ToolKind::of(&request.action) == ToolKind::Subagent)
+            && let Some(location) = request_location(tui, request)
+        {
+            super::form::quiet(tui, tui.data.catalog_sync(Catalog::Agent, Some(&location)));
         }
         let next = match request {
             Some(request) => Prompt::Asking {
@@ -509,12 +528,20 @@ impl Inner {
         let selected = choices[selected.min(choices.len() - 1)];
         let current = tui.data.read(|state| {
             let (input, metadata) = source(state, request);
-            let directory = state.session(&request.session_id).map(|info| info.location.directory.0.clone());
+            let session = state.session(&request.session_id);
+            let directory = session.map(|info| info.location.directory.as_str());
+            let agents = session.map(|info| session_agents(state, info)).unwrap_or_default();
             let cwd = std::env::current_dir().unwrap_or_default();
             let home = std::env::home_dir();
-            presentation(&request.action, &request.resources, request.metadata.as_ref(), &input, &metadata, &|path| {
-                opencode_tui_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref())
-            })
+            presentation_with_agents(
+                &request.action,
+                &request.resources,
+                request.metadata.as_ref(),
+                &input,
+                &metadata,
+                &|path| opencode_tui_ui::path::format(path, directory, &cwd, home.as_deref()),
+                agents,
+            )
         });
 
         let title_row = View::new(app)

@@ -286,12 +286,12 @@ struct FooterArgs<'a> {
 }
 
 mod ops {
-    use opencode_kit::model::{Message, ModelRef, Transcript};
+    use opencode_kit::model::{Message, Transcript};
     use rune::El;
 
     use super::{
-        FooterArgs, MessageFooterInfo, StatusRowArgs, render_turn_media, settled, sources_of, status_row, tail_state,
-        thought_row,
+        FooterArgs, MessageFooterInfo, ReplyIdentity, StatusRowArgs, render_turn_media, reply_identity, settled,
+        sources_of, status_row, tail_state, thought_row,
     };
     use crate::TimelineHost;
     use crate::palette::Pal;
@@ -318,7 +318,7 @@ mod ops {
         fn message_footer_version(&self) -> u64;
         fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El>;
         fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El>;
-        fn reply_model_name(&self, model: &ModelRef) -> Option<String>;
+        fn reply_identity(&self, t: &Transcript, message: usize, narrow: bool) -> Option<ReplyIdentity>;
         fn transcript_timestamps(&self) -> bool;
     }
 
@@ -362,8 +362,8 @@ mod ops {
         fn render_turn_media(&self, p: &Pal, t: &Transcript, reply: usize) -> Option<El> {
             render_turn_media(self, p, t, reply)
         }
-        fn reply_model_name(&self, model: &ModelRef) -> Option<String> {
-            <S as TimelineHost>::reply_model_name(self, model)
+        fn reply_identity(&self, t: &Transcript, message: usize, narrow: bool) -> Option<ReplyIdentity> {
+            reply_identity(self, t, message, narrow)
         }
         fn transcript_timestamps(&self) -> bool { <S as TimelineHost>::transcript_timestamps(self) }
     }
@@ -412,9 +412,7 @@ fn lane_state_inner(
     // `anchor` tracks the current step even before it has text; `reply` only tracks landed prose.
     // A draining or reverting tail must not borrow a running identity from an earlier step.
     let live_identity = if detail.busy && matches!(state, TurnTailState::Live(_)) {
-        reply_identity(&t.messages[anchor], crate::style::narrow(), &|m| {
-            s.reply_model_name(m)
-        })
+        s.reply_identity(t, anchor, crate::style::narrow())
     } else {
         None
     };

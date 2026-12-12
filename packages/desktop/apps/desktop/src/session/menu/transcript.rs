@@ -4,9 +4,9 @@ use std::borrow::Cow;
 
 use opencode_i18n::t;
 use opencode_kit::client::Server;
-use opencode_kit::model::{SessionInfo, capitalize, reply_model_label};
+use opencode_kit::model::{SessionInfo, reply_model_label};
 use opencode_kit::wire_error::WireError;
-use opencode_pickers::SharedModels;
+use opencode_pickers::{SharedAgents, SharedModels};
 use rune::{LocalTime, Tx};
 use serde_json::Value;
 
@@ -16,10 +16,12 @@ pub(super) fn copy(s: &mut App, _: &mut Tx) {
     let (Some(id), Some(server)) = (s.open_root_session(), s.live_server_cloned()) else {
         return;
     };
-    let models = s.composer_ext.pickers.catalog_untracked().models.clone();
+    let catalog = s.composer_ext.pickers.catalog_untracked();
+    let models = catalog.models.clone();
+    let agents = catalog.agents.clone();
     let deliver = s.deliverer();
     if let Err(error) = opencode_kit::async_task::spawn_async("session-copy-markdown", async move {
-        let result = load_markdown(&server, &id, &models).await;
+        let result = load_markdown(&server, &id, &models, &agents).await;
         deliver(Box::new(move |s, tx| match result {
             Ok(markdown) => tx.copy_then(markdown, move |s: &mut App, result, _| match result {
                 Ok(()) => status_toast::succeed(s, t!("common.copied"), ""),
@@ -40,14 +42,20 @@ async fn load_markdown(
     server: &Server,
     id: &str,
     models: &SharedModels,
+    agents: &SharedAgents,
 ) -> Result<String, WireError> {
     let info = server.fetch_session(id).await?;
     let messages = server.transcript_messages(id).await?;
-    Ok(format_markdown(&info, &messages, models))
+    Ok(format_markdown(&info, &messages, models, agents))
 }
 
 // Keep the transcript structure in step with the TS TUI's `formatSessionTranscript`.
-fn format_markdown(info: &SessionInfo, messages: &[Value], models: &SharedModels) -> String {
+fn format_markdown(
+    info: &SessionInfo,
+    messages: &[Value],
+    models: &SharedModels,
+    agents: &SharedAgents,
+) -> String {
     let title = crate::view::title_of(info);
     let date_time = |at| session_view::turn_errors::date_time(LocalTime::at(at));
     let mut markdown = format!(
@@ -58,7 +66,7 @@ fn format_markdown(info: &SessionInfo, messages: &[Value], models: &SharedModels
     );
     for (index, section) in messages
         .iter()
-        .filter_map(|message| message_section(message, models))
+        .filter_map(|message| message_section(message, models, agents))
         .enumerate()
     {
         if index > 0 {
@@ -70,7 +78,7 @@ fn format_markdown(info: &SessionInfo, messages: &[Value], models: &SharedModels
     markdown
 }
 
-fn message_section(message: &Value, models: &SharedModels) -> Option<String> {
+fn message_section(message: &Value, models: &SharedModels, agents: &SharedAgents) -> Option<String> {
     match message["type"].as_str()? {
         "user" => Some(format!("## User\n\n{}", message["text"].as_str()?)),
         "shell" => Some(format!(
@@ -87,7 +95,7 @@ fn message_section(message: &Value, models: &SharedModels) -> Option<String> {
             if content.is_empty() {
                 return None;
             }
-            let agent = capitalize(message["agent"].as_str()?);
+            let agent = agents.display_name(message["agent"].as_str()?);
             let model = model_label(&message["model"], models)?;
             Some(format!(
                 "## Assistant ({agent} · {model})\n\n{}",

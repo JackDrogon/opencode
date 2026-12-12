@@ -37,3 +37,18 @@ test("transcript headings name each reply's agent, model, and variant", () => {
   expect(transcript).toContain("## Assistant (Build · Claude Opus (max))\n\nFirst answer")
   expect(transcript).toContain("## Assistant (Plan · custom/gone)\n\nSecond answer")
 })
+
+test("transcript headings prefer custom agent names while keeping historical agents readable", () => {
+  const model = { providerID: "fixture", id: "model" }
+  const transcript = formatSessionTranscript(
+    session("ses_named_transcript"),
+    [reply("msg_1", "sisyphus", model, "Current answer"), reply("msg_2", "old-agent", model, "Historical answer")],
+    [{ ...model, name: "Fixture Model" }],
+    false,
+    true,
+    [{ id: "sisyphus", name: "Sisyphus - Ultraworker" }],
+  )
+
+  expect(transcript).toContain("## Assistant (Sisyphus - Ultraworker · Fixture Model)\n\nCurrent answer")
+  expect(transcript).toContain("## Assistant (Old-Agent · Fixture Model)\n\nHistorical answer")
+})

@@ -179,10 +179,22 @@ fn shells_view_ready() -> bool { shells::split_bridge::is_ready() }
 #[cfg(not(target_arch = "wasm32"))]
 fn shells_view_ready() -> bool { true }
 
-fn span_cache_key(stamp: (u64, u64), font_epoch: u64, system_fonts: bool, locale: (&'static str, u64), items: &[Running], media: &[jobs::Media]) -> u64 {
+fn span_cache_key(
+    host: &dyn SubagentsHost,
+    id: &str,
+    stamp: (u64, u64),
+    font_epoch: u64,
+    system_fonts: bool,
+    locale: (&'static str, u64),
+    items: &[Running],
+    media: &[jobs::Media],
+) -> u64 {
     let mut items_h = DefaultHasher::new();
     items.len().hash(&mut items_h);
-    for it in items { (it.agent.as_str(), it.label.as_str(), it.depth).hash(&mut items_h); }
+    for it in items {
+        let name = subagent_name(host, id, it);
+        (name.as_str(), it.label.as_str(), it.depth).hash(&mut items_h);
+    }
     let mut media_h = DefaultHasher::new();
     media.len().hash(&mut media_h);
     for m in media { (m.file.as_str(), m.model.as_deref(), m.progress.as_deref()).hash(&mut media_h); }
@@ -191,13 +203,13 @@ fn span_cache_key(stamp: (u64, u64), font_epoch: u64, system_fonts: bool, locale
     h.finish()
 }
 
-fn measure_span_raw(items: &[Running], media: &[jobs::Media]) -> (f32, bool) {
+fn measure_span_raw(host: &dyn SubagentsHost, id: &str, items: &[Running], media: &[jobs::Media]) -> (f32, bool) {
     let (mut max_w, mut all_finite) = (0.0f32, true);
     // Parley shapes an empty string as a synthetic space for caret metrics (`full_width()` > 0),
     // so an unguarded `measure("")` would count a ghost width. Check finiteness per measurement
     // before `f32::max`, which otherwise silently discards an individual `NaN` against `0.0`.
     for it in items {
-        let name = subagent_name(it);
+        let name = subagent_name(host, id, it);
         let badge = if name.is_empty() { 0.0 } else {
             let bw = shells_view::badge_w(&name);
             all_finite &= bw.is_finite();
@@ -220,13 +232,13 @@ fn measure_span_raw(items: &[Running], media: &[jobs::Media]) -> (f32, bool) {
     (max_w, all_finite && max_w.is_finite())
 }
 
-fn cached_span_w(items: &[Running], media: &[jobs::Media]) -> f32 {
-    let Some(stamp) = rune::text::metrics_stamp().filter(|_| shells_view_ready()) else { return measure_span_raw(items, media).0; };
+fn cached_span_w(host: &dyn SubagentsHost, id: &str, items: &[Running], media: &[jobs::Media]) -> f32 {
+    let Some(stamp) = rune::text::metrics_stamp().filter(|_| shells_view_ready()) else { return measure_span_raw(host, id, items, media).0; };
     let (font_epoch, system_fonts) = (rune::text::font_epoch(), rune::text::system_fonts_enabled());
     let locale = (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision());
-    let key = span_cache_key(stamp, font_epoch, system_fonts, locale, items, media);
+    let key = span_cache_key(host, id, stamp, font_epoch, system_fonts, locale, items, media);
     if let Some(w) = SPAN_W_CACHE.try_with(Cell::get).ok().flatten().and_then(|(k, w)| (k == key).then_some(w)) { return w; }
-    let (w, all_finite) = measure_span_raw(items, media);
+    let (w, all_finite) = measure_span_raw(host, id, items, media);
     let fresh = all_finite
         && shells_view_ready()
         && rune::text::metrics_stamp() == Some(stamp)
@@ -362,7 +374,7 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't
     // jump; skip measuring labels and commands whose natural width would be discarded.
     let width = if scripts.is_empty() && shell_items.is_empty() {
-        let span = cached_span_w(&items, &media);
+        let span = cached_span_w(host, id, &items, &media);
         // Panel inset 4 + hairline 0.5, the row's right inset 4, then the nesting inset, mark,
         // the task and the shared trailing column, 6 after the mark and 2
         // (`6 + END_GAP_EXTRA`) before the column.
@@ -380,14 +392,16 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
 }
 
 /// The agent's name in its column: none for the default `general` agent (`events::agent_name`).
-fn subagent_name(it: &Running) -> String {
-    session_view::activity::events::agent_name(Some(&it.agent)).unwrap_or_default()
+fn subagent_name(host: &dyn SubagentsHost, session: &str, it: &Running) -> String {
+    session_view::activity::events::agent_name_with(Some(&it.agent), |id| {
+        host.subagent_agent_display_name(session, id)
+    }).unwrap_or_default()
 }
 
 fn build_subagent_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str, it: &Running, nesting: &nest::NestRow, clock: i64, time_w: f32) -> El {
     let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
     let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
-    let (name, model) = (subagent_name(it), host.subagent_model(&it.session));
+    let (name, model) = (subagent_name(host, id, it), host.subagent_model(&it.session));
     let ms = (it.started > 0).then(|| clock - it.started);
     let end_el = shells_view::end(host, p, &it.session, activity::Kind::Subagent, ms, time_w);
     let lead = marks::subagent_lead(p, model.as_ref().and_then(|m| m.provider_icon), marks::subagent_dot(host, p, &it.session), it.idle);

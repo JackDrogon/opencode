@@ -4,8 +4,10 @@ use std::collections::HashSet;
 
 use opencode_api::generated::{JobCodeMode, SessionInfo};
 use opencode_store::State;
+use opencode_tui_ui::agent::configured_name;
 
 use super::{Family, Glyph, Names};
+use crate::local::session_agents;
 use crate::prelude::*;
 
 /// A popup row's identity, which the selection, folds and arming follow across rebuilds.
@@ -177,7 +179,13 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
             let hit = match query.as_str() {
                 "!" => facts.glyph.attention(),
                 "✕" | "x" | "failed" => facts.glyph == Glyph::Failed,
-                _ => format!("{} {}", super::agent(info), super::title(info)).to_lowercase().contains(&query),
+                _ => {
+                    let title = super::title(info);
+                    let label = super::agent(state, info);
+                    format!("{label} {title}").to_lowercase().contains(&query)
+                        || super::agent_id(info)
+                            .is_some_and(|id| format!("{id} {title}").to_lowercase().contains(&query))
+                }
             };
             if hit {
                 let parent = info.parent_id.as_ref().and_then(|parent| state.session(parent));
@@ -186,7 +194,7 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
                     key,
                     Row {
                         parent: parent.filter(|parent| parent.parent_id.is_some()).map(super::title),
-                        ..session_row(info, facts, state.cost(id), 0, None, *id == session.as_str(), tree.names)
+                        ..session_row(state, info, facts, 0, None, *id == session.as_str(), tree.names)
                     },
                 ));
             }
@@ -265,9 +273,9 @@ fn fill<'a>(
 }
 
 fn session_row(
+    state: &State,
     info: &SessionInfo,
     facts: &Facts,
-    cost: f64,
     depth: usize,
     fold: Option<bool>,
     current: bool,
@@ -284,13 +292,18 @@ fn session_row(
         Glyph::Interrupted => ("stopped".to_owned(), Tone::Muted, None),
         Glyph::Done => (super::clock(super::worked(info) as f64), Tone::Muted, None),
     };
+    let cost = state.cost(&info.id);
+    let title = super::title(info);
+    // The native popup keeps uncustomized rows title-only.
+    let name = super::agent_id(info).and_then(|id| configured_name(id, session_agents(state, info)));
+    let title = if let Some(name) = name { format!("{name}: {title}") } else { title };
     Row {
         key: Some(Key::Session(info.id.clone())),
         depth,
         fold,
         glyph: Some(shown),
         kind: None,
-        title: super::title(info),
+        title,
         detail: None,
         progress: None,
         // The model's display name, and its variant as the prompt shows it, apart: `GPT 6 Astra · medium`.
@@ -484,8 +497,7 @@ fn emit_session<'a>(
 ) {
     let id = info.id.as_str();
     let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&Key::Session(info.id.clone())));
-    let mut row =
-        session_row(info, &facts, cx.state.cost(&info.id), depth, fold, info.id == *cx.session, cx.tree.names);
+    let mut row = session_row(cx.state, info, &facts, depth, fold, info.id == *cx.session, cx.tree.names);
     // A folded branch counts what it hides, unless it asks itself: the agents working in it, else its rows.
     if fold == Some(false) && !facts.glyph.attention() {
         let hidden = match facts.below {

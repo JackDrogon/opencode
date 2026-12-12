@@ -333,7 +333,10 @@ mod lazy {
                 if let Some(opt) = scroll_option {
                     tx.scroll_into_view_in(s.picker_menu_scroll_key(), format!("option-{opt}"));
                 }
-                tx.focus(key, ring);
+                // Filtering stays editable even while arrows or hover highlight a result.
+                if s.composer_ext.pickers.open() != Some(Kind::Agent) {
+                    tx.focus(key, ring);
+                }
             }
             menu::Effect::ReturnTrigger { key, ring } => {
                 if key == Kind::Agent.key() && !s.picker_show_agent() {
@@ -507,7 +510,15 @@ mod lazy {
         match pending.request {
             PendingRequest::OpenPicker { kind, gesture } => { (m.open_picker_with)(s, kind, gesture, tx); finish_key_open(s, tx); true }
             PendingRequest::OpenModelForProvider { provider } => { (m.open_model_picker_for_provider)(s, &provider, tx); true }
-            PendingRequest::Direct { effect, .. } if s.composer_ext.pickers.open().is_some() => { apply_menu_effect_now(s, effect, tx); tx.instant(); true }
+            PendingRequest::Direct { kind, effect } if s.composer_ext.pickers.open().is_some() => {
+                apply_menu_effect_now(s, effect, tx);
+                if kind == Kind::Agent && s.composer_ext.pickers.open() == Some(Kind::Agent) {
+                    <App as PickerHost>::pickers_mut(s).search.focused = true;
+                    tx.focus("picker-search", false);
+                }
+                tx.instant();
+                true
+            }
             PendingRequest::Direct { .. } => false,
             PendingRequest::DirectManage => { let open = s.composer_ext.pickers.manage.is_some(); if open { tx.instant(); } open }
         }
@@ -729,13 +740,10 @@ mod lazy {
             OverlayTarget::Picker(kind) => s.picker_uses_drawer(kind),
         };
         let body = LazyView::new(&split.slot)
-            .region("picker-split-region", title)
-            .region_role("group")
+            .region("picker-split-region", title).region_role("group")
             .placeholder(|| fallback_skeleton(p, is_modal))
             .failed(|err| fallback_failed(p, noun, err))
-            .ready(|_| el())
-            .finish()
-            .w_full();
+            .ready(|_| el()).finish().w_full();
         if is_modal {
             let size = match target {
                 OverlayTarget::Manage | OverlayTarget::ModelDialog | OverlayTarget::Picker(Kind::Model) => DialogSize::Large,
@@ -748,8 +756,7 @@ mod lazy {
         let OverlayTarget::Picker(kind) = target else { return Vec::new() };
         let side = if kind == Kind::Model { s.picker_presets_side() } else { Side::Top };
         let surface = popover::surface::<App>(p, MENU, "picker-split-surface", title)
-            .w(if kind == Kind::Model { 280.0 } else { 220.0 })
-            .child(body);
+            .w(if kind == Kind::Model { 280.0 } else { 220.0 }).child(body);
         vec![
             popover::scrim_with::<App>("picker-split-dismiss", |app: &App| &app.diag.knobs, |app: &mut App, tx| dismiss_overlay_with(app, menu::CloseReason::Outside, tx)).press_on_down().press_focuses_below(),
             popover::place(&s.diag.knobs, surface, kind.key(), side, Align::Start, 6.0),
@@ -776,16 +783,14 @@ mod lazy {
         };
         let k = &crate::palette::kit(p);
         let btn = |label: &'static str, variant, key: &'static str, run: fn(&mut App, &mut Tx)| {
-            widgets::button(label, variant)
-                .on_press(move |s: &mut App, tx: &mut Tx| { tx.instant(); run(s, tx); })
-                .build(k)
-                .key(key)
+            widgets::button(label, variant).on_press(move |s: &mut App, tx: &mut Tx| { tx.instant(); run(s, tx); }).build(k).key(key)
         };
-        let primary = if stale {
-            btn(t!("rune.plugins.reload"), ButtonVariant::Contrast, "picker-split-reload", trigger_reload)
+        let (p_lbl, p_key, p_run): (&'static str, &'static str, fn(&mut App, &mut Tx)) = if stale {
+            (t!("rune.plugins.reload"), "picker-split-reload", trigger_reload)
         } else {
-            btn(t!("common.retry"), ButtonVariant::Contrast, "picker-split-retry", retry_load)
+            (t!("common.retry"), "picker-split-retry", retry_load)
         };
+        let primary = btn(p_lbl, ButtonVariant::Contrast, p_key, p_run);
         let close = btn(t!("common.close"), ButtonVariant::Neutral, "picker-split-close", dismiss_overlay);
         col().key("picker-split-failed").w_full().padding(16.0).gap(10.0)
             .child(text(title).font(widgets::BODY_MED).color(p.text).wrap().w_full())

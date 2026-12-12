@@ -225,6 +225,22 @@ pub fn capitalize(s: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
+/// Readable label for an agent ID with no configured display name.
+pub fn agent_id_label(id: &str) -> String {
+    let mut label = String::with_capacity(id.len());
+    let mut boundary = true;
+    for ch in id.chars() {
+        let word = ch.is_alphanumeric() || ch == '_';
+        if boundary && word {
+            label.extend(ch.to_uppercase());
+        } else {
+            label.push(ch);
+        }
+        boundary = !word;
+    }
+    label
+}
+
 /// Whether a model effort/variant ID represents the default (unset) effort.
 pub fn is_default_effort(s: &str) -> bool { s.is_empty() || s == "default" }
 

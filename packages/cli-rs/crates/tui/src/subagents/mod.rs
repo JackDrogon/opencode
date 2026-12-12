@@ -15,6 +15,7 @@ use opencode_api::generated::{
     SessionMessageShellStatus,
 };
 use opencode_store::{SessionStatus, State};
+use opencode_tui_ui::agent::display_name;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -308,17 +309,21 @@ pub fn origin(state: &State, viewed: &SessionID, asker: &SessionID) -> Option<St
     if let Some(parent) = ancestors(state, asker).into_iter().next().filter(|parent| parent.id != *viewed) {
         crumbs.insert(0, cut(&title(parent), 20));
     }
-    Some(format!("{} · {}", agent(info), crumbs.join(" › ")))
+    Some(format!("{} · {}", agent(state, info), crumbs.join(" › ")))
 }
 
-/// The agent's display name: the session's agent, else the legacy `@agent subagent` title marker.
-pub fn agent(info: &SessionInfo) -> String {
-    let title = crate::dialogs::session_list::title(info);
-    match (&info.agent, AGENT.captures(&title)) {
-        (Some(agent), _) => opencode_tui_ui::tool_info::titlecase(&agent.0),
-        (None, Some(found)) => opencode_tui_ui::tool_info::titlecase(&found[1]),
-        (None, None) => "Subagent".to_owned(),
-    }
+/// The session's agent ID, else the legacy `@agent subagent` title marker.
+fn agent_id(info: &SessionInfo) -> Option<&str> {
+    info.agent
+        .as_ref()
+        .map(|agent| agent.as_str())
+        .or_else(|| Some(AGENT.captures(info.title.as_deref()?)?.get(1)?.as_str()))
+}
+
+fn agent(state: &State, info: &SessionInfo) -> String {
+    agent_id(info)
+        .map(|id| display_name(id, crate::local::session_agents(state, info)))
+        .unwrap_or_else(|| "Subagent".to_owned())
 }
 
 /// The session's title without the legacy `(@agent subagent)` marker.

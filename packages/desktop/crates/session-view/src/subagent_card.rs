@@ -118,7 +118,7 @@ impl Run {
 pub(crate) fn task_title<S: TimelineHost>(
     s: &S,
     call: ToolRef<'_>,
-    agent: Option<&str>,
+    agent: &str,
     title: &str,
     child: Option<&str>,
 ) -> String {
@@ -127,9 +127,7 @@ pub(crate) fn task_title<S: TimelineHost>(
     // A migrated task may open a new child when the requested task no longer exists.
     let continuing =
         requested.is_some() && (call.name != "task" || requested == summary.meta_session_id());
-    let agent = agent
-        .map(opencode_kit::model::capitalize)
-        .unwrap_or_else(|| t!("settings.roles.subagent.general.title").to_owned());
+    let agent = if agent.is_empty() { t!("settings.roles.subagent.general.title") } else { agent };
     let task = if continuing {
         t!("rune.subagent.task.continue", agent = agent)
     } else {
@@ -155,17 +153,14 @@ pub(crate) fn task_title<S: TimelineHost>(
         .as_ref()
         .or_else(|| child.and_then(|c| s.subagent_model_ref(c)))
     {
-        let label = if model.provider.is_empty() {
-            model.id.clone()
-        } else {
-            s.model_name(model)
-        };
+        let label = opencode_kit::model::reply_model_label(
+            s.reply_model_name(model).as_deref(),
+            &model.provider,
+            &model.id,
+            &model.variant,
+        );
         heading.push_str(" · ");
         heading.push_str(&label);
-        if !opencode_kit::model::is_default_effort(&model.variant) {
-            heading.push_str(" · ");
-            heading.push_str(&model.variant);
-        }
     }
     heading
 }

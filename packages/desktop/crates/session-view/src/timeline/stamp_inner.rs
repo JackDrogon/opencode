@@ -23,6 +23,7 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) smooth_timeline: bool,
     pub(super) tiles: bool,
     pub(super) source_id: u64,
+    pub(super) agent_catalog_version: u64,
     pub(super) detail: crate::detail::Detail,
     pub(super) flatten_cm: bool,
     pub(super) wrap_code: bool,
@@ -70,6 +71,7 @@ pub(super) fn build_row_ctx(
         [
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
+            inp.agent_catalog_version,
         ],
     );
     let geom = [

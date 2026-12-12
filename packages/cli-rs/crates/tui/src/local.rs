@@ -15,7 +15,7 @@ use opencode_local::model_pref::{self, Model, ModelPreferences, Preference};
 use opencode_local::storage::Storage;
 use opencode_local::watch::Watch;
 use opencode_store::location::{Catalog, Location, LocationData};
-use opencode_store::{Data, Parts, Selected};
+use opencode_store::{Data, Parts, Selected, State as StoreState};
 use opencode_tui_ui::dialog::Dialogs;
 use opencode_tui_ui::toast::Toasts;
 
@@ -57,6 +57,11 @@ pub(crate) const READS: Parts = Parts::catalogs(&[
     Catalog::Config,
     Catalog::UsageLimits,
 ]);
+
+/// Session views also label hidden and non-primary agents.
+pub(crate) fn session_agents<'a>(state: &'a StoreState, info: &SessionInfo) -> &'a [AgentInfo] {
+    state.location(Some(&Location::from(&info.location))).and_then(|data| data.agent.as_deref()).unwrap_or_default()
+}
 
 pub struct Files {
     /// The state directory that holds `model.json`.

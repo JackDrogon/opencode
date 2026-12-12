@@ -145,7 +145,10 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
                         }
                     } else {
                         let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
-                        let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Step { step, items: &keys });
+                        let first = (open == Kind::Agent && !s.pickers().search.text.trim().is_empty()).then(|| keys[0].as_str());
+                        let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Step {
+                            step, items: &keys, initial: first,
+                        });
                         s.apply_menu_effect(eff, tx);
                     }
                 }
@@ -154,10 +157,10 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
                 if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
             }
             Some(Nav::Choose) => {}
-            None if is_space && open != Kind::Model => {
+            None if is_space && !matches!(open, Kind::Model | Kind::Agent) => {
                 if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
             }
-            None if matches!(ev.key, Key::Home | Key::End) && ev.mods == Default::default() && open != Kind::Model => {
+            None if matches!(ev.key, Key::Home | Key::End) && ev.mods == Default::default() && !matches!(open, Kind::Model | Kind::Agent) => {
                 let keys: Vec<String> = s.picker_items().iter().map(|i| i.key.clone()).collect();
                 let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Jump { last: ev.key == Key::End, items: &keys });
                 s.apply_menu_effect(eff, tx);
@@ -187,7 +190,7 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
             }
             // Add project (`project.open`, which Desktop binds while its location dialog shows).
             None if open == Kind::Project && opencode_ui::keymap::base::Bind::OpenProject.matches_tx(ev, tx) => s.picker_choose_project(ADD_PROJECT_KEY, tx),
-            None => return open != Kind::Model,
+            None => return !matches!(open, Kind::Model | Kind::Agent),
         }
         return true;
     }

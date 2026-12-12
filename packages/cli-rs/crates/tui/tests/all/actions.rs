@@ -22,6 +22,11 @@ fn fake(session: Value, messages: Vec<Value>, inbox: Vec<Value>) -> Fake {
         let base = format!("/api/session/{id}");
         match (seen.method.as_str(), seen.path.as_str()) {
             ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+            ("GET", "/api/agent") if id == "ses_export_variants" => {
+                let mut plan = support::agent("plan", "primary", false);
+                plan["name"] = json!("myPlanner");
+                (200, support::list(LOCATION, json!([support::agent("build", "primary", false), plan])))
+            }
             ("GET", p) if p == base => (200, json!({ "data": session })),
             ("GET", p) if p == format!("{base}/message") => (
                 200,
@@ -910,7 +915,7 @@ fn reply_variant_labels_match_in_footers_and_markdown_export() {
     messages[3]["agent"] = json!("plan");
     messages[3]["model"] = json!({ "providerID": "custom", "id": "gone", "variant": "default" });
     let kit = Kit::new(session("ses_export_variants", json!({})), messages, vec![]);
-    let screen = kit.wait_for_all(&["Build · Model M (high)", "Plan · custom/gone"]);
+    let screen = kit.wait_for_all(&["Build · Model M (high)", "myPlanner · custom/gone"]);
     assert!(!screen.contains("custom/gone (default)"), "{screen}");
     kit.leader("x");
     kit.wait_for("Export session");
@@ -918,7 +923,7 @@ fn reply_variant_labels_match_in_footers_and_markdown_export() {
     kit.wait_for("Session exported");
     let markdown = take_export(".md", "ses_export_variants").expect("the Markdown export");
     assert!(markdown.contains("## Assistant (Build · Model M (high))\n\n_Thinking:_"), "{markdown}");
-    assert!(markdown.contains("## Assistant (Plan · custom/gone)\n\nFixed it."), "{markdown}");
+    assert!(markdown.contains("## Assistant (myPlanner · custom/gone)\n\nFixed it."), "{markdown}");
 }
 
 #[test]
