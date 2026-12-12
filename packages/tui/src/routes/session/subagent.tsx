@@ -6,14 +6,14 @@ import { useClient } from "../../context/client"
 import { useData } from "../../context/data"
 import { Keymap } from "../../context/keymap"
 import { useTheme } from "../../context/theme"
-import { Locale } from "../../util/locale"
+import { agentDisplayName, type AgentLabelInfo } from "../../util/agent"
 import { canonicalToolName, toolDisplayMetadata } from "../../util/tool-display"
 
 const summaryLimit = 1000
 const summaryPageSize = 200
 const summaryConcurrency = 4
 
-export function parseSubagentCall(part: SessionMessageAssistantTool) {
+export function parseSubagentCall(part: SessionMessageAssistantTool, agents?: readonly AgentLabelInfo[]) {
   const input = typeof part.state.input === "string" ? {} : part.state.input
   const metadata = toolDisplayMetadata(part.state)
   const text = (value: unknown) => (typeof value === "string" ? value : undefined)
@@ -25,7 +25,7 @@ export function parseSubagentCall(part: SessionMessageAssistantTool) {
   // v1 creates a new child when the requested continuation no longer exists.
   const continuation = legacy ? requested !== undefined && requested === returned : Boolean(requested)
   return {
-    agent: Locale.titlecase(text(input.agent) ?? text(input.subagent_type) ?? "General"),
+    agent: agentDisplayName(text(input.agent) ?? text(input.subagent_type) ?? "General", agents),
     description: text(input.description),
     model: text(input.model),
     continuation,

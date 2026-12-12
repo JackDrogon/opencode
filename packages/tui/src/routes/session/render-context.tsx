@@ -8,6 +8,7 @@ import type { MediaItem } from "../../component/media/model"
 import type { createTimelineAnchors } from "./anchors"
 import type { FindMatch, FindPart } from "./find"
 import type { GroupKind } from "./grouping/session"
+import type { AgentLabelInfo } from "../../util/agent"
 
 export type PendingAction = "steer" | "queue" | "cancel"
 
@@ -27,6 +28,7 @@ export const context = createContext<{
   groupExploration: () => boolean
   diffWrapMode: () => "word" | "none"
   models: () => ModelInfo[]
+  agents: () => readonly AgentLabelInfo[]
   messageIndex: (messageID: string) => number | undefined
   /** True when the session has no idle markers, so turn footers end at the next prompt. */
   legacyTurns: () => boolean

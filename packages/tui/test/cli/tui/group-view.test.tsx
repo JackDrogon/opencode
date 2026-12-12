@@ -629,6 +629,7 @@ function mount(input: {
                 legacyTurns: () => false,
                 diffWrapMode: () => "word",
                 models: () => [],
+                agents: () => [],
                 messageIndex: () => undefined,
                 config: input.config,
                 mutatePending: async () => true,

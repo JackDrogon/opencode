@@ -44,6 +44,7 @@ test("reasoning follows the markdown setting, also when it changes", async () =>
                 legacyTurns: () => false,
                 diffWrapMode: () => "word",
                 models: () => [],
+                agents: () => [],
                 messageIndex: () => undefined,
                 config,
                 mutatePending: async () => true,
