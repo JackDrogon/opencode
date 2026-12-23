@@ -10,6 +10,7 @@ import {
   onCleanup,
   Show,
   Switch,
+  untrack,
   type Accessor,
 } from "solid-js"
 import path from "node:path"
@@ -1652,7 +1653,7 @@ export function Session(props: {
       title: "Find in session",
       id: "session.find",
       group: "Session",
-      enabled: findEnabled() && !!prompt(),
+      enabled: () => findEnabled() && !!prompt(),
       slash: { name: "find" },
       run: () => {
         dialog.clear()
@@ -1734,7 +1735,7 @@ export function Session(props: {
       title: "Redo",
       id: "session.redo",
       group: "Session",
-      enabled: !!session()?.revert?.messageID,
+      enabled: () => !!session()?.revert?.messageID,
       slash: { name: "redo" },
       run: () => {
         void (async () => {
@@ -1813,7 +1814,9 @@ export function Session(props: {
       title: "Toggle compaction summary",
       id: "session.compaction.toggle",
       group: "Session",
-      enabled: () => shownCompaction() !== undefined,
+      // Untracked: the keymap reads `enabled` inside the session's command layer and every command view, so tracking
+      // the visible rows would compute them all again for each streamed event. A key press reads it afresh.
+      enabled: () => untrack(shownCompaction) !== undefined,
       run: () => {
         const shown = shownCompaction()
         if (shown) setGroupExpanded(shown.id, !groupExpanded(shown.id, "compaction"), shown.node)
@@ -1986,7 +1989,7 @@ export function Session(props: {
       title: "View media",
       id: "session.media.view",
       group: "Session",
-      enabled: gallery().length > 0,
+      enabled: () => gallery().length > 0,
       run: () => {
         dialog.clear()
         const view = viewerMedia(gallery())
@@ -1997,7 +2000,7 @@ export function Session(props: {
       title: "View queued prompts",
       id: "session.queued_prompts",
       group: "Prompt",
-      enabled: queuedPrompts().length > 0,
+      enabled: () => queuedPrompts().length > 0,
       run: openQueuedPrompts,
     },
     {
@@ -2005,7 +2008,7 @@ export function Session(props: {
       id: "session.parent",
       group: "Session",
       palette: undefined,
-      enabled: !!session()?.parentID,
+      enabled: () => !!session()?.parentID,
       run: () => {
         const parentID = session()?.parentID
         if (parentID) {

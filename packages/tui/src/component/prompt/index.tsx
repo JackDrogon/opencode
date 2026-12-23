@@ -129,6 +129,7 @@ export type PromptProps = {
 export type PromptRef = {
   focused: boolean
   current: PromptInfo
+  empty: boolean
   mode: "normal" | "shell"
   setMode(mode: "normal" | "shell"): void
   set(prompt: PromptInfo): void
@@ -408,6 +409,14 @@ export function Prompt(props: PromptProps) {
     extmarkToPart: new Map(),
     interrupt: 0,
   })
+  // Memoized booleans keep typing from invalidating keymap layers and command views on every character:
+  // downstream readers only update when the composer flips between empty and non-empty or cursor offset 0 and >0.
+  const isEmpty = createMemo(() => store.prompt.text === "")
+  const atCursorStart = createMemo(() => {
+    const target = inputTarget()
+    cursorVersion()
+    return target !== undefined && input?.visualCursor.offset === 0
+  })
   // A single escape arms the interrupt for five seconds. The arm belongs to the run it was
   // pressed in, so leaving that run clears it and the next run starts unarmed.
   createEffect(
@@ -625,7 +634,7 @@ export function Prompt(props: PromptProps) {
         title: "Remove editor context",
         name: "prompt.editor_context.clear",
         category: "Prompt",
-        enabled: Boolean(editorContext()),
+        enabled: () => Boolean(editorContext()),
         run: () => {
           dismissEditorContext()
           dialog.clear()
@@ -659,7 +668,7 @@ export function Prompt(props: PromptProps) {
         title: richMedia() ? "View media attachments" : "View image attachments",
         name: "prompt.images.view",
         category: "Prompt",
-        enabled: richMedia() ? draftMedia().length > 0 : imageAttachments().length > 0,
+        enabled: () => (richMedia() ? draftMedia().length > 0 : imageAttachments().length > 0),
         run: () => {
           if (!richMedia()) return openImagePreview(0)
           dialog.clear()
@@ -671,7 +680,9 @@ export function Prompt(props: PromptProps) {
         name: "session.interrupt",
         category: "Session",
         palette: undefined,
-        enabled: status() === "running",
+        // A function, not a value: a value that flips with the status gives the layer new data at each run start
+        // and end, so the keymap replaces it whole and every shortcut and command view computes again.
+        enabled: () => status() === "running",
         run: () => {
           if (auto()?.visible) return
           if (!input.focused) return
@@ -702,7 +713,7 @@ export function Prompt(props: PromptProps) {
         name: "session.background",
         category: "Session",
         palette: undefined,
-        enabled: status() === "running",
+        enabled: () => status() === "running",
         run: () => {
           if (auto()?.visible) return
           if (!input.focused) return
@@ -843,6 +854,9 @@ export function Prompt(props: PromptProps) {
     },
     get current() {
       return store.prompt
+    },
+    get empty() {
+      return isEmpty()
     },
     get mode() {
       return store.mode
@@ -1122,7 +1136,7 @@ export function Prompt(props: PromptProps) {
         title: "Stash prompt",
         name: "prompt.stash",
         category: "Prompt",
-        enabled: !!store.prompt.text,
+        enabled: () => !isEmpty(),
         run: () => {
           if (!store.prompt.text) return
           return enqueuePaste(async (changed) => {
@@ -1138,7 +1152,7 @@ export function Prompt(props: PromptProps) {
         title: "Stash pop",
         name: "prompt.stash.pop",
         category: "Prompt",
-        enabled: stash.list().length > 0,
+        enabled: () => stash.list().length > 0,
         run: () =>
           enqueuePaste(async (changed) => {
             const entry = await stash.pop()
@@ -1151,7 +1165,7 @@ export function Prompt(props: PromptProps) {
         title: "Stash list",
         name: "prompt.stash.list",
         category: "Prompt",
-        enabled: stash.list().length > 0,
+        enabled: () => stash.list().length > 0,
         run: () => {
           dialog.replace(() => <DialogStash onSelect={(entry) => restoreStash(entry.prompt)} />)
         },
@@ -1185,7 +1199,7 @@ export function Prompt(props: PromptProps) {
   Keymap.createLayer(() => {
     return {
       target: inputTarget,
-      enabled: inputTarget() !== undefined && !disabled() && store.prompt.text !== "",
+      enabled: () => inputTarget() !== undefined && !disabled() && !isEmpty(),
       bindings: ["prompt.clear"],
     }
   })
@@ -1193,16 +1207,7 @@ export function Prompt(props: PromptProps) {
   Keymap.createLayer(() => {
     return {
       target: inputTarget,
-      enabled: (() => {
-        cursorVersion()
-        return (
-          inputTarget() !== undefined &&
-          !disabled() &&
-          store.mode === "normal" &&
-          !auto()?.visible &&
-          input?.visualCursor.offset === 0
-        )
-      })(),
+      enabled: () => !disabled() && store.mode === "normal" && !auto()?.visible && atCursorStart(),
       commands: [
         {
           bind: "!",
@@ -1231,7 +1236,7 @@ export function Prompt(props: PromptProps) {
           bind: "ctrl+c",
           title: "Exit shell mode",
           group: "Prompt",
-          enabled: () => store.prompt.text === "",
+          enabled: () => isEmpty(),
           run: () => setStore("mode", "normal"),
         },
       ],
@@ -1241,10 +1246,7 @@ export function Prompt(props: PromptProps) {
   Keymap.createLayer(() => {
     return {
       target: inputTarget,
-      enabled: (() => {
-        cursorVersion()
-        return inputTarget() !== undefined && !disabled() && store.mode === "shell" && input?.visualCursor.offset === 0
-      })(),
+      enabled: () => !disabled() && store.mode === "shell" && atCursorStart(),
       commands: [
         { bind: "backspace", title: "Exit shell mode", group: "Prompt", run: () => setStore("mode", "normal") },
       ],
@@ -1255,10 +1257,7 @@ export function Prompt(props: PromptProps) {
     return {
       priority: 1,
       target: inputTarget,
-      enabled: (() => {
-        cursorVersion()
-        return inputTarget() !== undefined && !disabled() && !auto()?.visible && input !== undefined
-      })(),
+      enabled: () => inputTarget() !== undefined && !disabled() && !auto()?.visible && input !== undefined,
       commands: [
         {
           id: "prompt.history.previous",
@@ -1311,10 +1310,7 @@ export function Prompt(props: PromptProps) {
     return {
       priority: 1,
       target: inputTarget,
-      enabled: (() => {
-        cursorVersion()
-        return inputTarget() !== undefined && !disabled() && !auto()?.visible && input !== undefined
-      })(),
+      enabled: () => inputTarget() !== undefined && !disabled() && !auto()?.visible && input !== undefined,
       commands: [
         {
           id: "prompt.history.next",

@@ -3,8 +3,8 @@ import type { KeymapCommand } from "@opencode/plugin/tui/context"
 import type { TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
-import { createSignal } from "solid-js"
+import { expect, spyOn, test } from "bun:test"
+import { createEffect, createSignal, For } from "solid-js"
 import { ConfigProvider, useConfig, type Info, type Interface } from "../src/config"
 import { Keymap } from "../src/context/keymap"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
@@ -155,6 +155,115 @@ test("returns every formatted command shortcut", async () => {
   ))
   try {
     expect(read()).toEqual(["x", "y"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+// Every reply footer reads a shortcut, so the readers grow with the mounted transcript; one keymap state change must
+// still format the table once, not once per reader.
+test("shortcut readers share one table that each state change builds once", async () => {
+  const [bind, setBind] = createSignal("x")
+  const readers: (() => string | undefined)[] = []
+  let keymap!: ReturnType<typeof useKeymap>
+
+  function Reader() {
+    readers.push(Keymap.useShortcut("demo.command"))
+    return <box />
+  }
+  function Harness() {
+    keymap = useKeymap()
+    Keymap.createLayer(() => ({ commands: [{ id: "demo.command", bind: bind(), run() {} }] }))
+    return <For each={Array.from({ length: 12 })}>{() => <Reader />}</For>
+  }
+
+  const app = await testRender(() => (
+    <ConfigProvider config={createTuiResolvedConfig()}>
+      <Keymap.Provider>
+        <Harness />
+      </Keymap.Provider>
+    </ConfigProvider>
+  ))
+  try {
+    expect(readers.map((read) => read())).toEqual(Array(12).fill("x"))
+    const builds = spyOn(keymap, "getCommandBindings")
+    setBind("y")
+    expect(readers.map((read) => read())).toEqual(Array(12).fill("y"))
+    expect(builds).toHaveBeenCalledTimes(1)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("command and active-key readers share one query per keymap state change", async () => {
+  const [bind, setBind] = createSignal("x")
+  const commandReaders: (() => readonly KeymapCommand[])[] = []
+  const activeReaders: (() => ReturnType<ReturnType<typeof Keymap.useActiveKeys>>)[] = []
+  let keymap!: ReturnType<typeof useKeymap>
+
+  function Reader() {
+    commandReaders.push(Keymap.useCommands())
+    activeReaders.push(Keymap.useActiveKeys())
+    return <box />
+  }
+  function Harness() {
+    keymap = useKeymap()
+    Keymap.createLayer(() => ({ commands: [{ id: "demo.command", bind: bind(), run() {} }] }))
+    return <For each={Array.from({ length: 6 })}>{() => <Reader />}</For>
+  }
+
+  const app = await testRender(() => (
+    <ConfigProvider config={createTuiResolvedConfig()}>
+      <Keymap.Provider>
+        <Harness />
+      </Keymap.Provider>
+    </ConfigProvider>
+  ))
+  try {
+    expect(commandReaders.every((read) => read().some((cmd) => cmd.id === "demo.command"))).toBe(true)
+    expect(activeReaders.every((read) => read().length > 0)).toBe(true)
+    const entriesSpy = spyOn(keymap, "getCommandEntries")
+    const activeSpy = spyOn(keymap, "getActiveKeys")
+    setBind("y")
+    expect(commandReaders.every((read) => read().some((cmd) => cmd.id === "demo.command"))).toBe(true)
+    expect(activeReaders.every((read) => read().length > 0)).toBe(true)
+    expect(entriesSpy).toHaveBeenCalledTimes(1)
+    expect(activeSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("keymap state changes notify shortcuts and commands in one reactive turn", async () => {
+  const [bind, setBind] = createSignal("x")
+  let runs = 0
+
+  function Consumer() {
+    const shortcuts = Keymap.useShortcuts()
+    const commands = Keymap.useCommands()
+    createEffect(() => {
+      shortcuts.all("demo.command")
+      commands()
+      runs++
+    })
+    return <box />
+  }
+  function Harness() {
+    Keymap.createLayer(() => ({ commands: [{ id: "demo.command", bind: bind(), run() {} }] }))
+    return <Consumer />
+  }
+
+  const app = await testRender(() => (
+    <ConfigProvider config={createTuiResolvedConfig()}>
+      <Keymap.Provider>
+        <Harness />
+      </Keymap.Provider>
+    </ConfigProvider>
+  ))
+  try {
+    const before = runs
+    setBind("y")
+    expect(runs - before).toBe(1)
   } finally {
     app.renderer.destroy()
   }

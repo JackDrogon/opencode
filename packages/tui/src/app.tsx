@@ -1396,7 +1396,9 @@ function App() {
     enabled: () => {
       const current = promptRef.current
       if (!current?.focused) return true
-      return current.current.text === ""
+      // Read the prompt's boolean memo instead of `current.current.text` so typing further characters
+      // after the first does not notify keymap command/active-key selectors on every keystroke.
+      return current.empty
     },
     bindings: ["app.exit"],
   }))

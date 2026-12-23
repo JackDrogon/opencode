@@ -13,7 +13,7 @@ import {
 } from "@opentui/keymap/addons/opentui"
 import { formatCommandBindings, formatKeySequence } from "@opentui/keymap/extras"
 import { createDefaultOpenTuiKeymap } from "@opentui/keymap/opentui"
-import { KeymapProvider, useBindings, useKeymapSelector } from "@opentui/keymap/solid"
+import { KeymapProvider, useBindings } from "@opentui/keymap/solid"
 import { useRenderer } from "@opentui/solid"
 import {
   createComputed,
@@ -21,6 +21,7 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  onMount,
   useContext,
   type Accessor,
   type ParentProps,
@@ -61,6 +62,19 @@ const Context = createContext<{
   readonly dispatch: (id: string, input?: string) => void
   readonly input: (id: string) => string | undefined
 }>()
+
+type Shortcut = { readonly first?: string; readonly all?: string; readonly list: readonly string[] }
+type PendingSequence = ReturnType<OpenTuiKeymap["getPendingSequence"]>
+type ActiveKeys = ReturnType<OpenTuiKeymap["getActiveKeys"]>
+
+type KeymapViews = {
+  readonly shortcuts: Accessor<ReadonlyMap<string, Shortcut>>
+  readonly commands: Accessor<readonly KeymapCommand[]>
+  readonly pending: Accessor<PendingSequence>
+  readonly active: Accessor<ActiveKeys>
+}
+
+const ViewsContext = createContext<KeymapViews>()
 
 function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
   const renderer = useRenderer()
@@ -123,8 +137,10 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
           input: (id) => (invocation?.id === id ? invocation.input : undefined),
         }}
       >
-        <TextareaBindings />
-        {props.children}
+        <KeymapViewsProvider>
+          <TextareaBindings />
+          {props.children}
+        </KeymapViewsProvider>
       </Context.Provider>
     </KeymapProvider>
   )
@@ -332,9 +348,41 @@ function groupCommands(commands: readonly KeymapCommand[] = []) {
   )
 }
 
-function useShortcuts() {
+// One `keymap.on("state")` listener and one shared memo per view for the whole provider.
+// Separate `useKeymapSelector` calls would each subscribe independently without batching,
+// recomputing tables per reader and invalidating downstream consumers multiple times per event.
+function KeymapViewsProvider(props: ParentProps) {
   const value = useValue()
-  const shortcuts = useKeymapSelector((keymap) => {
+  const [stateVersion, setStateVersion] = createSignal(0)
+  let unsubscribe: (() => void) | undefined
+  onMount(() => {
+    unsubscribe = value.keymap.on("state", () => {
+      setStateVersion((v) => v + 1)
+    })
+    setStateVersion((v) => v + 1)
+  })
+  onCleanup(() => {
+    unsubscribe?.()
+  })
+
+  const createView = <T,>(selector: (keymap: OpenTuiKeymap) => T): Accessor<T> =>
+    createMemo((previous) => {
+      stateVersion()
+      try {
+        return selector(value.keymap)
+      } catch (error) {
+        if (
+          previous !== undefined &&
+          error instanceof Error &&
+          error.message === "Cannot use a keymap after its host was destroyed"
+        ) {
+          return previous
+        }
+        throw error
+      }
+    })
+
+  const shortcuts = createView((keymap): ReadonlyMap<string, Shortcut> => {
     const commands = keymap.getCommands({ visibility: "registered" }).map((command) => command.name)
     const bindings = keymap.getCommandBindings({ visibility: "registered", commands })
     return new Map(
@@ -353,33 +401,9 @@ function useShortcuts() {
       }),
     )
   })
-  return {
-    get(id: string) {
-      return shortcuts().get(id)?.first
-    },
-    all(id: string) {
-      return shortcuts().get(id)?.all
-    },
-    list(id: string) {
-      return shortcuts().get(id)?.list ?? []
-    },
-  }
-}
 
-function useShortcut(id: string) {
-  const shortcuts = useShortcuts()
-  return () => shortcuts.get(id)
-}
-
-function useLeaderActive() {
-  const pending = usePendingSequence()
-  return () => pending()[0]?.tokenName === "leader"
-}
-
-function useCommands(): Accessor<readonly KeymapCommand[]> {
-  const value = useValue()
-  return useKeymapSelector((keymap) =>
-    keymap
+  const commands = createView((): readonly KeymapCommand[] =>
+    value.keymap
       .getCommandEntries({
         visibility: "reachable",
       })
@@ -408,16 +432,56 @@ function useCommands(): Accessor<readonly KeymapCommand[]> {
         }
       }),
   )
+
+  const pending = createView((keymap) => keymap.getPendingSequence())
+  const active = createView((keymap) => keymap.getActiveKeys({ includeMetadata: true }))
+
+  return (
+    <ViewsContext.Provider value={{ shortcuts, commands, pending, active }}>{props.children}</ViewsContext.Provider>
+  )
+}
+
+function useViews() {
+  const views = useContext(ViewsContext)
+  if (!views) throw new Error("Keymap.Provider is missing")
+  return views
+}
+
+function useShortcuts() {
+  const { shortcuts } = useViews()
+  return {
+    get(id: string) {
+      return shortcuts().get(id)?.first
+    },
+    all(id: string) {
+      return shortcuts().get(id)?.all
+    },
+    list(id: string) {
+      return shortcuts().get(id)?.list ?? []
+    },
+  }
+}
+
+function useShortcut(id: string) {
+  const shortcuts = useShortcuts()
+  return () => shortcuts.get(id)
+}
+
+function useLeaderActive() {
+  const pending = usePendingSequence()
+  return () => pending()[0]?.tokenName === "leader"
+}
+
+function useCommands(): Accessor<readonly KeymapCommand[]> {
+  return useViews().commands
 }
 
 function usePendingSequence() {
-  useValue()
-  return useKeymapSelector((keymap) => keymap.getPendingSequence())
+  return useViews().pending
 }
 
 function useActiveKeys() {
-  useValue()
-  return useKeymapSelector((keymap) => keymap.getActiveKeys({ includeMetadata: true }))
+  return useViews().active
 }
 
 function useState() {
