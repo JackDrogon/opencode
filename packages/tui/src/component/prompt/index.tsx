@@ -9,7 +9,19 @@ import {
   stripAnsiSequences,
   type KeyEvent,
 } from "@opentui/core"
-import { createEffect, createMemo, onMount, createSignal, onCleanup, on, Show, Switch, Match, For } from "solid-js"
+import {
+  batch,
+  createEffect,
+  createMemo,
+  onMount,
+  createSignal,
+  onCleanup,
+  on,
+  Show,
+  Switch,
+  Match,
+  For,
+} from "solid-js"
 import path from "path"
 import { useLocal } from "../../context/local"
 import { useTheme, useThemes } from "../../context/theme"
@@ -890,10 +902,13 @@ export function Prompt(props: PromptProps) {
     forgetRestoredSessionPrompt(stashSessionID)
     history.reset()
     input.extmarks.clear()
-    setStore("interrupt", 0)
-    setStore("prompt", emptyPrompt())
-    setStore("extmarkToPart", new Map())
-    input.clear()
+    // Batch the store reset with input.clear() so onContentChange and downstream memos flush once.
+    batch(() => {
+      setStore("interrupt", 0)
+      setStore("prompt", emptyPrompt())
+      setStore("extmarkToPart", new Map())
+      input.clear()
+    })
   }
 
   // Captured once: the session route is keyed by sessionID, so this Prompt
@@ -1470,7 +1485,26 @@ export function Prompt(props: PromptProps) {
       skills: typedSkills.length ? [...(store.prompt.skills ?? []), ...typedSkills] : store.prompt.skills,
       mode: currentMode,
     }
-    if (trimmed) {
+    const localServer = terminalEnvironment.localServer === true
+    const server = richMedia() ? promptServer(client.url) : undefined
+    const hasKeptFiles = Boolean(entry.files?.some((file) => isKeptAttachment(file, localServer, server)))
+
+    const variant = selection.variant
+    let sessionID = props.sessionID
+    let session = sessionID ? data.session.get(sessionID) : undefined
+    // When submitting a normal prompt to an already-loaded session with no async pre-steps,
+    // defer resetComposer() + onSubmit() into the same Solid batch as data.session.prompt()
+    // so clearing the composer and admitting the optimistic user message commit in one frame.
+    const canBatchOptimisticSubmit =
+      Boolean(trimmed) &&
+      sessionID != null &&
+      session !== undefined &&
+      !session.revert &&
+      !pendingEditorSelection &&
+      !hasKeptFiles &&
+      currentMode !== "shell" &&
+      !(slashHead && isCommand)
+    if (trimmed && !canBatchOptimisticSubmit) {
       resetComposer()
       props.onSubmit?.()
     }
@@ -1496,9 +1530,6 @@ export function Prompt(props: PromptProps) {
       )
     }
 
-    const variant = selection.variant
-    let sessionID = props.sessionID
-    let session = sessionID ? data.session.get(sessionID) : undefined
     let finishMoveProgress = false
     // New-session sends wait for creation and environment setup.
     let newSession: { gate: Promise<unknown>; recover: (error: unknown) => void } | undefined
@@ -1562,14 +1593,17 @@ export function Prompt(props: PromptProps) {
     }
 
     const target = sessionID
-    const prepareAgent = async () => {
-      if (!session) {
-        await data.session.sync(target)
-        session = data.session.get(target)
-      }
-      if (session?.agent !== agent.id) {
-        await client.api.session.switchAgent({ sessionID: target, agent: agent.id })
-      }
+    const syncSession = async () => {
+      if (session) return
+      await data.session.sync(target)
+      session = data.session.get(target)
+    }
+    const commitAgent = async () => {
+      const current = data.session.get(target) ?? session
+      if (current?.agent === agent.id) return
+      await client.api.session.switchAgent({ sessionID: target, agent: agent.id }).catch((error) => {
+        throw new Error(`Failed to prepare session: ${errorMessage(error)}`, { cause: error })
+      })
     }
     const commitModel = () => {
       const model = { providerID: selection.providerID, id: selection.modelID, variant }
@@ -1580,7 +1614,8 @@ export function Prompt(props: PromptProps) {
       })
     }
     const commitSelection = async () => {
-      await prepareAgent()
+      await syncSession()
+      await commitAgent()
       await commitModel()
     }
     if (!trimmed) {
@@ -1594,11 +1629,7 @@ export function Prompt(props: PromptProps) {
     }
     history.append(entry)
     // Files history or the stash kept as local paths are sent as the bytes read now, never as this machine's paths.
-    const localServer = terminalEnvironment.localServer === true
-    const server = richMedia() ? promptServer(client.url) : undefined
-    const kept = entry.files?.some((file) => isKeptAttachment(file, localServer, server))
-      ? await readKeptAttachments(entry.files, localServer, server)
-      : undefined
+    const kept = hasKeptFiles ? await readKeptAttachments(entry.files!, localServer, server) : undefined
     if (kept?.unreadable.length)
       toast.show({
         message: `Could not read ${kept.unreadable.join(", ")} again, so the prompt was sent without ${kept.unreadable.length === 1 ? "it" : "them"}`,
@@ -1631,7 +1662,7 @@ export function Prompt(props: PromptProps) {
       )
     } else {
       move.startSubmit()
-      if (!(await attempt("Failed to prepare session", prepareAgent))) return true
+      if (!session && !(await attempt("Failed to prepare session", syncSession))) return true
       // Revert must settle before optimistic admission: its committed echo
       // splices every local row at or after the boundary, which would include
       // a freshly admitted prompt.
@@ -1657,21 +1688,34 @@ export function Prompt(props: PromptProps) {
       // and rolls back if the server rejects it, so submission does not wait
       // on the network. On rejection the row is already rolled back; restore
       // the composer unless the user has started typing something new.
-      data.session
-        .prompt({
-          sessionID: target,
-          text: inputText,
-          files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
-          agents: entry.agents,
-          skills: entry.skills?.length ? entry.skills : undefined,
-          delivery,
-          gate: newSession?.gate,
-          // Commit the captured selection after earlier admissions, including
-          // compaction setup. Cached state may still precede their SSE echoes;
-          // the server makes an unchanged selection a no-op.
-          prepare: commitModel,
+      const submitPrompt = () =>
+        data.session
+          .prompt({
+            sessionID: target,
+            text: inputText,
+            files: promptFilesForServer(kept?.files ?? entry.files, localServer, promptMediaDirectory(paths.state)),
+            agents: entry.agents,
+            skills: entry.skills?.length ? entry.skills : undefined,
+            delivery,
+            gate: newSession?.gate,
+            // Commit the captured selection after earlier admissions, including
+            // compaction setup. Cached state may still precede their SSE echoes;
+            // the server makes an unchanged selection a no-op.
+            prepare: async () => {
+              await commitAgent()
+              await commitModel()
+            },
+          })
+          .catch((error) => (newSession ? newSession.recover(error) : fail("Failed to send prompt", error)))
+      if (canBatchOptimisticSubmit) {
+        batch(() => {
+          resetComposer()
+          props.onSubmit?.()
+          void submitPrompt()
         })
-        .catch((error) => (newSession ? newSession.recover(error) : fail("Failed to send prompt", error)))
+      } else {
+        void submitPrompt()
+      }
       if (pendingEditorSelection) editor.markSelectionSent()
     }
 

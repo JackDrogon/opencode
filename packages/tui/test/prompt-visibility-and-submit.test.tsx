@@ -185,3 +185,88 @@ test("session.background falls through to Session when Prompt is hidden behind C
   await setup.waitFor(() => backgroundCalls === 1)
   expect(backgroundCalls).toBe(1)
 })
+
+test("switching agent and submitting renders optimistic prompt before POST /agent resolves, and rolls back on 500", async () => {
+  const active = session("ses_optimistic_agent_switch", modelID, build.id)
+  for (const id of [undefined, active.id]) takeDraft(id)
+
+  let agentGate = Promise.withResolvers<Response>()
+  const calls: string[] = []
+
+  await using setup = await createAppFixture({
+    width: 100,
+    height: 30,
+    args: { sessionID: active.id },
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    fetch: async (url, request) => {
+      if (url.pathname === "/api/session") return json({ data: [active], cursor: {} })
+      if (url.pathname === "/api/agent") return json({ location: active.location, data: [build, plan] })
+      if (url.pathname === "/api/model") return json({ location: active.location, data: [fixtureModel] })
+      if (url.pathname === `/api/session/${active.id}`) return json({ data: active })
+      if (url.pathname === `/api/session/${active.id}/message`) return json({ data: [], cursor: {} })
+      if (url.pathname === `/api/session/${active.id}/inbox`) return json({ data: [] })
+      if (url.pathname === `/api/session/${active.id}/agent` && request.method === "POST") {
+        calls.push("agent")
+        return agentGate.promise
+      }
+      if (url.pathname === `/api/session/${active.id}/model` && request.method === "POST") {
+        calls.push("model")
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === `/api/session/${active.id}/prompt` && request.method === "POST") {
+        calls.push("prompt")
+        const body = await request.json()
+        return json({
+          data: {
+            id: body.id,
+            sessionID: active.id,
+            type: "user",
+            time: { created: 10 },
+            payload: { text: body.text },
+          },
+        })
+      }
+    },
+  })
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("Build · Fixture Model"))
+
+  // Switch agent from build -> plan via shift+tab.
+  setup.mockInput.pressTab({ shift: true })
+  await setup.waitForFrame((frame) => frame.includes("Plan · Fixture Model"))
+
+  // Type and press Enter while POST /agent is held open.
+  const textarea = setup.renderer.currentFocusedRenderable
+  if (!(textarea instanceof TextareaRenderable)) throw new Error("Missing focused prompt textarea")
+  await setup.mockInput.typeText("Optimistic across agent switch")
+  await setup.waitForFrame((frame) => frame.includes("Optimistic across agent switch"))
+  setup.mockInput.pressEnter()
+
+  // Optimistic message MUST appear in the transcript and composer MUST clear BEFORE POST /agent resolves.
+  await setup.waitFor(() => calls.includes("agent"))
+  const frameWhilePending = await setup.waitForFrame(
+    (frame) => frame.includes("Optimistic across agent switch") && textarea.plainText === "",
+  )
+  expect(frameWhilePending).toContain("Optimistic across agent switch")
+  expect(textarea.plainText).toBe("")
+  expect(calls).toEqual(["agent"])
+
+  // Reject POST /agent with 500: optimistic message must retract and draft must restore into the composer.
+  agentGate.resolve(json({ message: "Agent switch failed" }, { status: 500 }))
+  const frameAfterFailure = await setup.waitForFrame(
+    (frame) => frame.includes("Failed to send prompt") && textarea.plainText === "Optimistic across agent switch",
+  )
+  expect(frameAfterFailure).toContain("Failed to prepare session")
+  expect(textarea.plainText).toBe("Optimistic across agent switch")
+  // Optimistic transcript row must be retracted (only the composer copy remains).
+  expect(frameAfterFailure.split("Optimistic across agent switch").length - 1).toBe(1)
+  expect(calls).toEqual(["agent"])
+
+  // Resubmitting with a succeeding POST /agent delivers agent -> model -> prompt in order.
+  agentGate = Promise.withResolvers<Response>()
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => calls.length === 2)
+  agentGate.resolve(new Response(null, { status: 204 }))
+  await setup.waitFor(() => calls.length === 4)
+  expect(calls).toEqual(["agent", "agent", "model", "prompt"])
+})
