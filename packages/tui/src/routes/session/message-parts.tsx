@@ -1,6 +1,6 @@
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
 import { RGBA, TextAttributes, type MouseEvent } from "@opentui/core"
-import { useRenderer, type JSX } from "@opentui/solid"
+import type { JSX } from "@opentui/solid"
 import type {
   SessionMessageAssistant,
   SessionMessageAssistantReasoning,
@@ -11,14 +11,14 @@ import { MediaStrip } from "../../component/media/strip"
 import { useTranscriptMedia } from "../../config/flag"
 import { Spinner } from "../../component/spinner"
 import { useMedia } from "../../context/media"
-import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
+import { useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { useOptionalPlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
 import { inPart } from "./gallery"
 import { use } from "./render-context"
-import { generateThinkingSyntax } from "./thinking-syntax"
+import { useThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
 import { createInlineMath, useInlineMath } from "../../ui/inline-math"
@@ -121,10 +121,8 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
-  const renderer = useRenderer()
-  const thinkingSyntax = createSyntaxStyleMemo(() =>
-    generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
-  )
+  const thinkingSyntax = useThinkingSyntax(syntax, () => theme.text.muted)
+  const tableOptions = createMemo(() => ({ style: "grid" as const, cellPaddingX: 1, borderColor: theme.border.base }))
   const plugins = useOptionalPlugin()
   const math = createInlineMath(() => plugins?.inlineMath())
   return (
@@ -147,9 +145,9 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
         ref={math}
         syntaxStyle={thinkingSyntax()}
         renderBlock={plugins?.markdown()}
+        tableOptions={tableOptions()}
         content={props.content}
         streaming={props.streaming}
-        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
         conceal={true}
         fg={theme.text.muted}
       />
@@ -228,10 +226,11 @@ export function TextPart(props: {
     text: props.part.text.trim(),
   }))
   const renderBlock = useReplyBlocks(() => props.message.time.completed !== undefined)
+  const tableOptions = createMemo(() => ({ style: "grid" as const, cellPaddingX: 1, borderColor: theme.border.base }))
   return (
     <Show when={props.part.text.trim()}>
       <box paddingLeft={3} flexShrink={0}>
-        {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
+        {/* Configure custom nodes and table options before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
           ref={(renderable) => {
             links(renderable)
@@ -240,10 +239,10 @@ export function TextPart(props: {
           }}
           syntaxStyle={syntax()}
           renderBlock={renderBlock()}
+          tableOptions={tableOptions()}
           content={props.part.text.trim()}
           // The text is final once the provider response ends, even while tools in the same step still run.
           streaming={props.message.time.streamed === undefined && props.message.time.completed === undefined}
-          tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}
           bg={ctx.raised?.() ? theme.background.raised.base : theme.background.base}

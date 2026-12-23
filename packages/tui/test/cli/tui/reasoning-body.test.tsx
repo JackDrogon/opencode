@@ -1,17 +1,19 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { testRender, useRenderer } from "@opentui/solid"
-import { createSignal } from "solid-js"
+import { createSignal, Show } from "solid-js"
 import {
   addDefaultParsers,
   CodeRenderable,
   MarkdownRenderable,
+  SyntaxStyle,
   TextRenderable,
   type MarkdownCodeBlockRenderer,
+  type MarkdownTableOptions,
   type Renderable,
 } from "@opentui/core"
 import parsers from "../../../src/parsers-config"
 import { ConfigProvider } from "../../../src/config"
-import { ThemeProvider } from "../../../src/context/theme"
+import { ThemeProvider, useThemes } from "../../../src/context/theme"
 import { PluginContext, type usePlugin } from "../../../src/plugin/context"
 import { createMarkdownRenderer } from "../../../src/plugin/markdown"
 import { ReasoningBody } from "../../../src/routes/session/message-parts"
@@ -158,5 +160,146 @@ test("reasoning renders inline and display math through plugin renderers", async
     expect(source).not.toContain("[DISPLAY MATH]")
   } finally {
     app.renderer.destroy()
+  }
+})
+
+function markdowns(node: Renderable): MarkdownRenderable[] {
+  const own = node instanceof MarkdownRenderable ? [node] : []
+  return [...own, ...node.getChildren().flatMap((child) => markdowns(child as Renderable))]
+}
+
+test("multiple ReasoningBody instances share one SyntaxStyle, refresh on theme change, and destroy on unmount", async () => {
+  addDefaultParsers(parsers.parsers)
+  const [showFirst, setShowFirst] = createSignal(true)
+  const [showSecond, setShowSecond] = createSignal(true)
+  const [firstContent, setFirstContent] = createSignal("| col | val |\n| --- | --- |\n| a | 1 |\n\nFirst thought")
+  let themes!: ReturnType<typeof useThemes>
+  function Probe() {
+    themes = useThemes()
+    return null
+  }
+  const config = createTuiResolvedConfig({ animations: false })
+  const fromStyles = spyOn(SyntaxStyle, "fromStyles")
+  const fromTheme = spyOn(SyntaxStyle, "fromTheme")
+  const destroyed = new Set<SyntaxStyle>()
+  const originalDestroy = SyntaxStyle.prototype.destroy
+  const destroySpy = spyOn(SyntaxStyle.prototype, "destroy").mockImplementation(function (this: SyntaxStyle) {
+    destroyed.add(this)
+    return originalDestroy.call(this)
+  })
+  const descriptor = Object.getOwnPropertyDescriptor(MarkdownRenderable.prototype, "tableOptions")
+  if (!descriptor?.set) throw new Error("Expected MarkdownRenderable.prototype.tableOptions setter")
+  let tableOptionWrites = 0
+  const originalSet = descriptor.set
+  Object.defineProperty(MarkdownRenderable.prototype, "tableOptions", {
+    ...descriptor,
+    set(this: MarkdownRenderable, value: MarkdownTableOptions | undefined) {
+      tableOptionWrites++
+      originalSet.call(this, value)
+    },
+  })
+  // `generateSyntax` calls `SyntaxStyle.fromTheme` (which delegates to `fromStyles`),
+  // while `generateThinkingSyntax` calls `SyntaxStyle.fromStyles` directly.
+  const thinkingSyntaxCreates = () => fromStyles.mock.calls.length - fromTheme.mock.calls.length
+  try {
+    const app = await testRender(
+      () => (
+        <TestTuiContexts>
+          <ConfigProvider config={config}>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <Probe />
+              <context.Provider
+                value={{
+                  width: 60,
+                  terminal: { width: 60, height: 20 },
+                  sessionID: "fixture",
+                  anchors: createTimelineAnchors(),
+                  groupExpanded: () => false,
+                  setGroupExpanded: () => {},
+                  thinkingMode: () => "show",
+                  markdownMode: () => "rendered",
+                  groupExploration: () => true,
+                  legacyTurns: () => false,
+                  diffWrapMode: () => "word",
+                  models: () => [],
+                  agents: () => [],
+                  messageIndex: () => undefined,
+                  config,
+                  mutatePending: async () => true,
+                  pendingDelivery: () => undefined,
+                  find: { pattern: () => undefined, current: () => undefined, counted: () => {}, located: () => {} },
+                }}
+              >
+                <Show when={showFirst()}>
+                  <ReasoningBody content={firstContent()} streaming={true} sourceStreaming={false} />
+                </Show>
+                <Show when={showSecond()}>
+                  <ReasoningBody content="Second thought" streaming={false} sourceStreaming={false} />
+                </Show>
+              </context.Provider>
+            </ThemeProvider>
+          </ConfigProvider>
+        </TestTuiContexts>
+      ),
+      { width: 60, height: 20 },
+    )
+    try {
+      await app.waitForFrame((frame) => frame.includes("First thought") && frame.includes("Second thought"))
+
+      const initialNodes = markdowns(app.renderer.root)
+      expect(initialNodes).toHaveLength(2)
+      const shared = initialNodes[0]!.syntaxStyle
+      expect(initialNodes[1]!.syntaxStyle).toBe(shared)
+      expect(thinkingSyntaxCreates()).toBe(1)
+
+      // Streaming content updates must not re-apply tableOptions.
+      const writesAfterMount = tableOptionWrites
+      setFirstContent((prev) => `${prev} delta`)
+      await app.renderOnce()
+      await app.renderer.idle()
+      expect(app.captureCharFrame()).toContain("First thought delta")
+      expect(tableOptionWrites).toBe(writesAfterMount)
+
+      // Unmounting one keeps the shared SyntaxStyle alive for the remaining instance.
+      setShowFirst(false)
+      await app.renderOnce()
+      await app.renderer.idle()
+      expect(destroyed.has(shared)).toBeFalse()
+      expect(markdowns(app.renderer.root)[0]!.syntaxStyle).toBe(shared)
+
+      // Remounting reuses the same live entry without creating another SyntaxStyle.
+      setShowFirst(true)
+      await app.renderOnce()
+      await app.renderer.idle()
+      expect(markdowns(app.renderer.root).map((node) => node.syntaxStyle)).toEqual([shared, shared])
+      expect(thinkingSyntaxCreates()).toBe(1)
+
+      // Switching theme creates one new shared thinking SyntaxStyle and disposes the old one.
+      expect(themes.set("gruvbox")).toBeTrue()
+      await app.renderOnce()
+      await app.renderer.idle()
+      const switchedNodes = markdowns(app.renderer.root)
+      expect(switchedNodes).toHaveLength(2)
+      const switched = switchedNodes[0]!.syntaxStyle
+      expect(switched).not.toBe(shared)
+      expect(switchedNodes[1]!.syntaxStyle).toBe(switched)
+      expect(thinkingSyntaxCreates()).toBe(2)
+      expect(destroyed.has(shared)).toBeTrue()
+
+      // Unmounting all ReasoningBody instances destroys the shared thinking SyntaxStyle.
+      setShowFirst(false)
+      setShowSecond(false)
+      await app.renderOnce()
+      await app.renderer.idle()
+      await app.waitFor(() => destroyed.has(switched))
+      expect(destroyed.has(switched)).toBeTrue()
+    } finally {
+      app.renderer.destroy()
+    }
+  } finally {
+    fromStyles.mockRestore()
+    fromTheme.mockRestore()
+    destroySpy.mockRestore()
+    Object.defineProperty(MarkdownRenderable.prototype, "tableOptions", descriptor)
   }
 })

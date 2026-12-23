@@ -3124,6 +3124,11 @@ function CompactionBody(props: { message: SessionMessageCompaction; content: str
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const renderBlock = useReplyBlocks(() => props.message.status === "completed")
+  const tableOptions = createMemo(() => ({
+    style: "grid" as const,
+    cellPaddingX: 1,
+    borderColor: theme.border.base,
+  }))
   const links = useSessionLinks()
   const math = useInlineMath()
   const find = useFindHighlight(() => ({ messageID: props.message.id, partID: "message", text: props.content }))
@@ -3137,9 +3142,9 @@ function CompactionBody(props: { message: SessionMessageCompaction; content: str
         }}
         syntaxStyle={syntax()}
         renderBlock={renderBlock()}
+        tableOptions={tableOptions()}
         streaming={props.message.status === "running"}
         content={props.content}
-        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
         conceal={ctx.markdownMode() === "rendered"}
         fg={theme.markdown.text}
         bg={theme.background.base}
