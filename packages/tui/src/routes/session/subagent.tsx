@@ -1,5 +1,7 @@
 import { createEffect, createRoot, createSignal, on, onCleanup, Show } from "solid-js"
 import { createStore } from "solid-js/store"
+import { CliRenderEvents } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { withMediaRefs } from "@opencode/client"
 import type { OpenCodeEvent, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
 import { useClient } from "../../context/client"
@@ -12,6 +14,8 @@ import { canonicalToolName, toolDisplayMetadata } from "../../util/tool-display"
 const summaryLimit = 1000
 const summaryPageSize = 200
 const summaryConcurrency = 4
+// Completed idle subagent summaries survive parent unmounts (e.g. diving into a child and returning with Esc).
+const summaryCacheLimit = 128
 
 export function parseSubagentCall(part: SessionMessageAssistantTool, agents?: readonly AgentLabelInfo[]) {
   const input = typeof part.state.input === "string" ? {} : part.state.input
@@ -59,11 +63,12 @@ export function SubagentHint() {
 export function useSubagentSummary(childID: () => string | undefined) {
   const data = useData()
   const client = useClient()
+  const renderer = useRenderer()
   const [entry, setEntry] = createSignal<SummaryEntry>()
   createEffect(
     on(childID, (id) => {
       if (!id) return setEntry(undefined)
-      const table = summaryTables.get(data) ?? createSummaryTable(data, client)
+      const table = summaryTables.get(data) ?? createSummaryTable(data, client, renderer)
       summaryTables.set(data, table)
       setEntry(table.subscribe(id))
     }),
@@ -112,44 +117,97 @@ type SummaryEntry = {
 
 type Data = ReturnType<typeof useData>
 type Client = ReturnType<typeof useClient>
+type Renderer = ReturnType<typeof useRenderer>
 const summaryTables = new WeakMap<Data, ReturnType<typeof createSummaryTable>>()
+const completedSummaryCaches = new WeakMap<Data, Map<string, Summary>>()
 
-function createSummaryTable(data: Data, client: Client) {
+function completedSummaryCache(data: Data) {
+  let cache = completedSummaryCaches.get(data)
+  if (!cache) {
+    cache = new Map()
+    completedSummaryCaches.set(data, cache)
+  }
+  return cache
+}
+
+function writeSummaryCache(cache: Map<string, Summary>, id: string, record: Summary) {
+  cache.delete(id)
+  cache.set(id, { ...record })
+  while (cache.size > summaryCacheLimit) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+function createSummaryTable(data: Data, client: Client, renderer: Renderer) {
   const entries = new Map<string, SummaryEntry>()
+  const cache = completedSummaryCache(data)
   const connected = () => client.connection.status() === "connected"
   let online = connected()
   // The listeners belong to the table, not to whichever row happens to mount first.
+  // Keep them alive across parent unmounts while cached summaries exist so reconnects or child events invalidate cache,
+  // and tear everything down when the renderer itself is destroyed so detached roots never leak.
   const stop = createRoot((dispose) => {
+    const disposeAll = () => {
+      cache.clear()
+      for (const entry of entries.values()) invalidateSummary(entry)
+      entries.clear()
+      dispose()
+      summaryTables.delete(data)
+    }
+    renderer.on(CliRenderEvents.DESTROY, disposeAll)
+    onCleanup(() => renderer.off(CliRenderEvents.DESTROY, disposeAll))
     createEffect(
       on(connected, (isConnected) => {
         if (isConnected || !online) return
         online = false
+        cache.clear()
         for (const entry of entries.values()) {
           invalidateSummary(entry)
           clearLiveDetails(entry)
         }
+        disposeIfIdle()
       }),
     )
     onCleanup(client.event.listen(({ details }) => handleEvent(details)))
     return dispose
   }, null)
 
+  function disposeIfIdle() {
+    if (entries.size > 0 || cache.size > 0) return
+    stop()
+    summaryTables.delete(data)
+  }
+
   return {
     subscribe(id: string) {
       let entry = entries.get(id)
       if (!entry) {
-        entry = createSummaryEntry(client, id)
+        const running = data.session.status(id) === "running"
+        const cached = !running && online ? cache.get(id) : undefined
+        if (running) cache.delete(id)
+        entry = createSummaryEntry(client, id, cached)
         entries.set(id, entry)
-        refresh(entry)
+        if (!cached) refresh(entry)
       }
       entry.subscribers++
       onCleanup(() => {
         if (--entry.subscribers > 0) return
         entries.delete(id)
+        // Skip caching if a newer refresh was still in flight or queued, so stale data is not preserved.
+        if (
+          entry.state.record.status === "ready" &&
+          !entry.cancel &&
+          !entry.followUp &&
+          !summaryQueue.has(entry) &&
+          online &&
+          data.session.status(id) !== "running"
+        ) {
+          writeSummaryCache(cache, id, entry.state.record)
+        }
         invalidateSummary(entry)
-        if (entries.size > 0) return
-        stop()
-        summaryTables.delete(data)
+        disposeIfIdle()
       })
       return entry
     },
@@ -168,21 +226,53 @@ function createSummaryTable(data: Data, client: Client) {
 
   function handleEvent(event: OpenCodeEvent) {
     if (event.type === "server.connected") {
-      // The greeting starts a stream: live details dispatched before it, even in the same batch, belong to an
-      // older connection. A table created after the socket reconnected is already online but still crosses it.
+      // The greeting starts a stream: live details and cached summaries from before it belong to an
+      // older connection, even when the table was already online when the greeting arrived.
+      cache.clear()
       for (const entry of entries.values()) clearLiveDetails(entry)
-      if (online || !connected()) return
+      if (online || !connected()) {
+        disposeIfIdle()
+        return
+      }
       online = true
       for (const entry of entries.values()) refresh(entry)
+      disposeIfIdle()
       return
     }
     if (!online || !("sessionID" in event.data) || typeof event.data.sessionID !== "string") return
-    const entry = entries.get(event.data.sessionID)
-    if (!entry) return
+    const sessionID = event.data.sessionID
+    const entry = entries.get(sessionID)
+    if (!entry) {
+      if (!cache.has(sessionID)) return
+      switch (event.type) {
+        case "session.created":
+        case "session.deleted":
+        case "session.revert.committed":
+        case "session.revert.cleared":
+        case "session.step.started":
+        case "session.step.ended":
+        case "session.step.failed":
+        case "session.execution.started":
+        case "session.execution.succeeded":
+        case "session.execution.failed":
+        case "session.execution.interrupted":
+          cache.delete(sessionID)
+          disposeIfIdle()
+          return
+      }
+      return
+    }
 
     switch (event.type) {
+      case "session.created":
+      case "session.deleted":
+        cache.delete(sessionID)
+        clearLiveDetails(entry)
+        refresh(entry, true)
+        return
       case "session.revert.committed":
       case "session.revert.cleared":
+        cache.delete(sessionID)
         refresh(entry, true)
         return
       case "session.step.ended":
@@ -190,10 +280,15 @@ function createSummaryTable(data: Data, client: Client) {
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted":
+        cache.delete(sessionID)
         clearLiveDetails(entry)
         refresh(entry)
         return
+      case "session.execution.started":
+        cache.delete(sessionID)
+        return
       case "session.step.started":
+        cache.delete(sessionID)
         clearLiveDetails(entry)
         return
       case "session.tool.input.started": {
@@ -236,9 +331,9 @@ function createSummaryTable(data: Data, client: Client) {
   }
 }
 
-function createSummaryEntry(client: Client, id: string): SummaryEntry {
+function createSummaryEntry(client: Client, id: string, initial?: Summary): SummaryEntry {
   const [state, setState] = createStore<SummaryState>({
-    record: { status: "loading", toolCalls: undefined, more: false, completed: undefined },
+    record: initial ? { ...initial } : { status: "loading", toolCalls: undefined, more: false, completed: undefined },
     calls: {},
     selected: undefined,
     retry: undefined,

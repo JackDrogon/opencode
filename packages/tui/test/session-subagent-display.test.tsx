@@ -1413,3 +1413,187 @@ test("updates the parent row from the running child's tools, retry and completio
   expect(complete).toMatch(/✓ General Task — Inspect config *\n +↳ 1 toolcall · 4\.1s/)
   expect(complete).not.toContain("Retrying")
 })
+
+test("remounting an idle completed subagent reuses its cached summary until invalidated by event or reconnect", async () => {
+  const events = createEventStream()
+  const reconnected = Promise.withResolvers<void>()
+  const [mounted, setMounted] = createSignal(true)
+  let reads = 0
+  let history = [completedChildStep("msg_cached_1", "call_cached_1", 4000)]
+  function Watcher() {
+    const client = useClient()
+    let connections = 0
+    client.event.on("server.connected", () => {
+      if (++connections === 2) reconnected.resolve()
+    })
+    return null
+  }
+  function Row() {
+    const summary = useSubagentSummary(() => finished.id)
+    return (
+      <text>
+        {summary()?.record.status} {summary()?.record.toolCalls} {summary()?.record.completed}
+      </text>
+    )
+  }
+  const setup = await renderSummary(
+    () => (
+      <>
+        <Watcher />
+        <Show when={mounted()} fallback={<text>unmounted</text>}>
+          <Row />
+        </Show>
+      </>
+    ),
+    (url) => {
+      if (url.pathname !== `/api/session/${finished.id}/message`) return
+      reads++
+      return json({ data: history, cursor: {} })
+    },
+    events,
+  )
+  try {
+    setup.renderer.start()
+    await setup.waitForFrame((frame) => frame.includes("ready 1 4000"))
+    expect(reads).toBe(1)
+
+    // Unmount and remount (e.g. entering a subagent and pressing Esc back): 0 redundant HTTP reads.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    setMounted(true)
+    await setup.waitForFrame((frame) => frame.includes("ready 1 4000"))
+    await setup.waitForVisualIdle({ quietFrames: 3 })
+    expect(reads).toBe(1)
+
+    // An execution event while unmounted invalidates the cached summary so remounting fetches fresh data.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    history = [completedChildStep("msg_cached_2", "call_cached_2", 6000), ...history]
+    events.emit(completionEvent("session.execution.succeeded", finished.id, 1))
+    setMounted(true)
+    await setup.waitForFrame((frame) => frame.includes("ready 2 6000"))
+    expect(reads).toBe(2)
+
+    // Disconnecting while unmounted clears the cache so remounting after reconnect fetches fresh data.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    history = [completedChildStep("msg_cached_3", "call_cached_3", 8000), ...history]
+    events.disconnect()
+    await signal(reconnected.promise, "reconnect while unmounted")
+    setMounted(true)
+    await setup.waitForFrame((frame) => frame.includes("ready 3 8000"))
+    expect(reads).toBe(3)
+  } finally {
+    setup.renderer.destroy()
+  }
+})
+
+test("M3: session.deleted, session.created, and online server.connected invalidate cached summary, and renderer destroy disposes the detached listener", async () => {
+  const events = createEventStream()
+  const [mounted, setMounted] = createSignal(true)
+  let reads = 0
+  let history = [completedChildStep("msg_m3_1", "call_m3_1", 4000)]
+  let activeDetachedListeners = 0
+  function SpyListener(props: { children: JSX.Element }) {
+    const client = useClient()
+    const originalListen = client.event.listen.bind(client.event)
+    client.event.listen = ((handler) => {
+      activeDetachedListeners++
+      const off = originalListen(handler)
+      let disposed = false
+      return () => {
+        if (disposed) return
+        disposed = true
+        activeDetachedListeners--
+        off()
+      }
+    }) as typeof client.event.listen
+    return <>{props.children}</>
+  }
+  function Row() {
+    const summary = useSubagentSummary(() => finished.id)
+    return (
+      <text>
+        {summary()?.record.status} {summary()?.record.toolCalls} {summary()?.record.completed}
+      </text>
+    )
+  }
+  const setup = await renderSummary(
+    () => (
+      <SpyListener>
+        <Show when={mounted()} fallback={<text>unmounted</text>}>
+          <Row />
+        </Show>
+      </SpyListener>
+    ),
+    (url) => {
+      if (url.pathname === `/api/session/${finished.id}`) return json({ data: finished })
+      if (url.pathname !== `/api/session/${finished.id}/message`) return
+      reads++
+      return json({ data: history, cursor: {} })
+    },
+    events,
+  )
+  try {
+    setup.renderer.start()
+    await setup.waitForFrame((frame) => frame.includes("ready 1 4000"))
+    expect(reads).toBe(1)
+
+    // 1. session.deleted while unmounted invalidates cache for a reused ID.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    history = [completedChildStep("msg_m3_2", "call_m3_2", 5000), ...history]
+    events.emit({
+      id: "evt_m3_deleted",
+      created: 5000,
+      type: "session.deleted",
+      durable: { aggregateID: finished.id, seq: 1, version: 2 },
+      data: { sessionID: finished.id },
+    })
+    setMounted(true)
+    await setup.waitForFrame((frame) => frame.includes("ready 2 5000"))
+    expect(reads).toBe(2)
+
+    // 2. session.created while unmounted invalidates cache for a reused ID.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    history = [completedChildStep("msg_m3_3", "call_m3_3", 6000), ...history]
+    events.emit({
+      id: "evt_m3_created",
+      created: 6000,
+      type: "session.created",
+      durable: { aggregateID: finished.id, seq: 2, version: 1 },
+      data: {
+        sessionID: finished.id,
+        projectID: finished.projectID,
+        location: finished.location,
+        slug: "reused",
+        version: "2",
+      },
+    })
+    setMounted(true)
+    await setup.waitForFrame((frame) => frame.includes("ready 3 6000"))
+    expect(reads).toBe(3)
+
+    // 3. server.connected arriving while already online still clears cached summaries.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    history = [completedChildStep("msg_m3_4", "call_m3_4", 7000), ...history]
+    events.emit({ id: "evt_m3_greeting", type: "server.connected", data: {} })
+    // Wait for the event stream to deliver the greeting before remounting (events are dispatched asynchronously).
+    await setup.waitFor(() => activeDetachedListeners === 0)
+    setMounted(true)
+    await setup.waitForFrame((frame) => frame.includes("ready 4 7000"))
+    expect(reads).toBe(4)
+
+    // 4. Unmount so the summary stays cached (keeping the detached root alive), then destroy the renderer:
+    // the detached client.event listener must be disposed when the renderer tears down.
+    setMounted(false)
+    await setup.waitForFrame((frame) => frame.includes("unmounted"))
+    expect(activeDetachedListeners).toBe(1)
+    setup.renderer.destroy()
+    expect(activeDetachedListeners).toBe(0)
+  } finally {
+    if (!setup.renderer.isDestroyed) setup.renderer.destroy()
+  }
+})
