@@ -52,7 +52,7 @@ import {
   isSessionNotFoundError,
   type SessionPromptInput,
 } from "../promise"
-import { createStore, produce, reconcile } from "solid-js/store"
+import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
@@ -137,6 +137,8 @@ type Store = {
     family: Record<string, string[]>
     active: Record<string, "running" | undefined>
     message: Record<string, SessionMessageInfo[]>
+    messageRevision: Record<string, number | undefined>
+    messageSynced: Record<string, number | undefined>
     messageCursor: Record<string, string | undefined>
     messageLoading: Record<string, boolean>
     // Sessions whose transcript starts at a known place in the server's: a page read, or the session's creation.
@@ -476,6 +478,8 @@ export function createData(config: CreateDataInput) {
       family: {},
       active: {},
       message: {},
+      messageRevision: {},
+      messageSynced: {},
       messageCursor: {},
       messageLoading: {},
       messageAnchored: {},
@@ -680,7 +684,7 @@ export function createData(config: CreateDataInput) {
 
   function materializeInboxMessage(item: SessionInboxInfo) {
     if (item.type !== "user" && item.type !== "synthetic") return
-    message.update(item.sessionID, (draft, index) => {
+    message.change(item.sessionID, (draft, index) => {
       const row =
         item.type === "user"
           ? { id: item.id, type: "user" as const, ...item.payload, time: { created: item.time.created } }
@@ -696,10 +700,9 @@ export function createData(config: CreateDataInput) {
   function retractLocal(sessionID: string, inboxID: string) {
     batch(() => {
       removePending(sessionID, inboxID)
-      if (!messageIndex.get(sessionID)?.has(inboxID)) return
-      message.update(sessionID, (draft, index) => {
-        const position = index.get(inboxID)
-        if (position === undefined) return
+      const position = messageIndex.get(sessionID)?.get(inboxID)
+      if (position === undefined) return
+      message.change(sessionID, (draft, index) => {
         draft.splice(position, 1)
         index.delete(inboxID)
         message.reindex(draft, index, position)
@@ -738,13 +741,24 @@ export function createData(config: CreateDataInput) {
         }),
       )
     },
+    change(sessionID: string, fn: (messages: SessionMessageInfo[], index: Map<string, number>) => void, kind?: "sync") {
+      batch(() => {
+        message.update(sessionID, fn)
+        message.revise(sessionID, kind)
+      })
+    },
+    revise(sessionID: string, kind?: "sync") {
+      setStore("session", "messageRevision", sessionID, (revision) => (revision ?? 0) + 1)
+      if (kind === "sync") setStore("session", "messageSynced", sessionID, (synced) => (synced ?? 0) + 1)
+    },
     append(messages: SessionMessageInfo[], index: Map<string, number>, item: SessionMessageInfo) {
       if (index.has(item.id)) return
       index.set(item.id, messages.length)
       messages.push(item)
     },
     insert(sessionID: string, item: SessionMessageInfo) {
-      message.update(sessionID, (draft, index) => {
+      if (messageIndex.get(sessionID)?.has(item.id)) return
+      message.change(sessionID, (draft, index) => {
         if (!index.has(item.id)) messageReads.get(sessionID)?.rows.set(item.id, "added")
         message.append(draft, index, item)
       })
@@ -786,7 +800,10 @@ export function createData(config: CreateDataInput) {
       refresh(() => result.session.message.sync(sessionID))
     },
     activeAssistant(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant" && !item.time.completed)
+      // Search the plain list: once every step has completed this reads the whole history, a proxy per read through the
+      // store. Only the match is returned through `messages`, so writes to it still notify.
+      const position = unwrap(messages).findLastIndex((item) => item.type === "assistant" && !item.time.completed)
+      const item = position === -1 ? undefined : messages[position]
       return item?.type === "assistant" ? item : undefined
     },
     clearRetry(sessionID: string, messages: SessionMessageInfo[]) {
@@ -908,6 +925,8 @@ export function createData(config: CreateDataInput) {
         "session",
         produce((draft) => {
           delete draft.message[sessionID]
+          delete draft.messageRevision[sessionID]
+          delete draft.messageSynced[sessionID]
           delete draft.messageCursor[sessionID]
           delete draft.messageLoading[sessionID]
           delete draft.messageAnchored[sessionID]
@@ -966,6 +985,8 @@ export function createData(config: CreateDataInput) {
           delete draft.info[sessionID]
           delete draft.active[sessionID]
           delete draft.message[sessionID]
+          delete draft.messageRevision[sessionID]
+          delete draft.messageSynced[sessionID]
           delete draft.messageCursor[sessionID]
           delete draft.messageLoading[sessionID]
           delete draft.messageAnchored[sessionID]
@@ -1132,7 +1153,7 @@ export function createData(config: CreateDataInput) {
           api()
             .session.message.get({ sessionID: event.data.sessionID, messageID: SessionMessage.ID.fromEvent(event.id) })
             .then((item) => {
-              message.update(event.data.sessionID, (draft, index) => {
+              message.change(event.data.sessionID, (draft, index) => {
                 const position = index.get(item.id)
                 if (position === undefined) return message.append(draft, index, item)
                 draft[position] = item
@@ -1221,17 +1242,17 @@ export function createData(config: CreateDataInput) {
       case "session.inbox.delivered": {
         const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
         removePending(event.data.sessionID, event.data.inboxID)
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = index.get(event.data.inboxID)
-          if (position === undefined) return
-          const existing = draft[position]
-          if (!existing || !admitted) return
-          messageReads.get(event.data.sessionID)?.rows.set(existing.id, "added")
-          existing.time.created = event.created
-          draft.splice(position, 1)
-          draft.push(existing)
-          message.reindex(draft, index, position)
-        })
+        const position = messageIndex.get(event.data.sessionID)?.get(event.data.inboxID)
+        if (admitted && position !== undefined)
+          message.change(event.data.sessionID, (draft, index) => {
+            const existing = draft[position]
+            if (!existing) return
+            messageReads.get(event.data.sessionID)?.rows.set(existing.id, "added")
+            existing.time.created = event.created
+            draft.splice(position, 1)
+            draft.push(existing)
+            message.reindex(draft, index, position)
+          })
         compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
         return
       }
@@ -1310,7 +1331,7 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.step.started":
-        message.update(event.data.sessionID, (draft, index) => {
+        message.change(event.data.sessionID, (draft, index) => {
           const position = index.get(event.data.assistantMessageID)
           const existing = position === undefined ? undefined : draft[position]
           if (
@@ -1569,8 +1590,9 @@ export function createData(config: CreateDataInput) {
           ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
           time: { created: event.created },
         })
+        // Read the plain list: this checks every loaded tool, which through the store's proxies grows with the history.
         if (
-          store.session.message[event.data.sessionID]?.some(
+          unwrap(store.session.message[event.data.sessionID])?.some(
             (item) =>
               item.type === "assistant" &&
               item.content.some(
@@ -1600,7 +1622,7 @@ export function createData(config: CreateDataInput) {
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         return
-      case "session.revert.committed":
+      case "session.revert.committed": {
         if (store.session.info[event.data.sessionID]) {
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         }
@@ -1618,10 +1640,9 @@ export function createData(config: CreateDataInput) {
         }
         // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to the
         // end on delivery, and automation prompts are `msg_aut_*`. So cut at the boundary's place.
-        if (messageIndex.get(event.data.sessionID)?.has(event.data.to)) {
-          message.update(event.data.sessionID, (draft, index) => {
-            const position = index.get(event.data.to)
-            if (position === undefined) return
+        const position = messageIndex.get(event.data.sessionID)?.get(event.data.to)
+        if (position !== undefined) {
+          message.change(event.data.sessionID, (draft, index) => {
             for (const item of draft.splice(position)) index.delete(item.id)
           })
           return
@@ -1629,16 +1650,21 @@ export function createData(config: CreateDataInput) {
         // The boundary is older than the loaded history, so all of it was reverted: keep only inputs and read again.
         if (!store.session.message[event.data.sessionID]?.length) return
         setStore("session", "messageAnchored", event.data.sessionID, undefined)
-        message.update(event.data.sessionID, (draft, index) => {
-          const inputs = new Set(result.session.input.list(event.data.sessionID))
-          const remaining = draft.filter((item) => outbox.has(item.id) || inputs.has(item.id))
-          draft.splice(0, draft.length, ...remaining)
-          index.clear()
-          remaining.forEach((item, position) => index.set(item.id, position))
-        })
+        message.change(
+          event.data.sessionID,
+          (draft, index) => {
+            const inputs = new Set(result.session.input.list(event.data.sessionID))
+            const remaining = draft.filter((item) => outbox.has(item.id) || inputs.has(item.id))
+            draft.splice(0, draft.length, ...remaining)
+            index.clear()
+            remaining.forEach((item, position) => index.set(item.id, position))
+          },
+          "sync",
+        )
         sync.invalidate(`session.message:${event.data.sessionID}`)
         refresh(() => result.session.message.sync(event.data.sessionID))
         return
+      }
       case "session.compaction.delta":
         if (!store.session.message[event.data.sessionID]) return
         message.update(event.data.sessionID, (draft) => {
@@ -1647,13 +1673,14 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.compaction.ended":
-        message.update(event.data.sessionID, (draft, index) => {
+        message.change(event.data.sessionID, (draft, index) => {
           const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           const id = current?.id ?? SessionMessage.ID.fromEvent(event.id)
           message.changed(event.data.sessionID, id)
           if (current?.type === "compaction") {
-            Object.assign(current, {
+            draft[position] = {
+              ...current,
               status: "completed",
               reason: event.data.reason,
               model: event.data.model,
@@ -1662,7 +1689,7 @@ export function createData(config: CreateDataInput) {
               summary: event.data.text,
               cost: event.data.cost,
               tokens: event.data.tokens,
-            })
+            }
             return
           }
           const read = messageReads.get(event.data.sessionID)
@@ -1684,7 +1711,7 @@ export function createData(config: CreateDataInput) {
         return
       case "session.compaction.failed":
         if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        message.update(event.data.sessionID, (draft, index) => {
+        message.change(event.data.sessionID, (draft, index) => {
           const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
@@ -2346,10 +2373,29 @@ export function createData(config: CreateDataInput) {
         list(sessionID: string) {
           return store.session.message[sessionID] ?? []
         },
+        /** Changes when messages are inserted, removed, moved, or replaced; not on streaming edits. */
+        revision(sessionID: string) {
+          return store.session.messageRevision[sessionID] ?? 0
+        },
+        /** Changes on snapshot publication or reset, where object identity cannot identify edited messages. */
+        synced(sessionID: string) {
+          return store.session.messageSynced[sessionID] ?? 0
+        },
         get(sessionID: string, messageID: string) {
           const messages = store.session.message[sessionID]
           const position = messageIndex.get(sessionID)?.get(messageID)
           return position === undefined ? undefined : messages?.[position]
+        },
+        /**
+         * Where a message sits in `list`. Track structural changes until it arrives, then only the loaded slot.
+         */
+        position(sessionID: string, messageID: string) {
+          const position = messageIndex.get(sessionID)?.get(messageID)
+          if (position === undefined) {
+            void store.session.messageRevision[sessionID]
+            return undefined
+          }
+          return store.session.message[sessionID]?.[position]?.id === messageID ? position : undefined
         },
         /** Re-reads every loaded message whose tool file data was dropped, for a client that starts showing tool files. */
         restoreFiles() {
@@ -2503,6 +2549,7 @@ export function createData(config: CreateDataInput) {
               })
               messageIndex.set(sessionID, next)
               setStore("session", "message", sessionID, reconcile(messages))
+              message.revise(sessionID, "sync")
               // Kept pages keep the cursor to the page before them.
               if (!kept) setStore("session", "messageCursor", sessionID, pages.at(-1)?.cursor.next ?? undefined)
             })
@@ -2570,11 +2617,13 @@ export function createData(config: CreateDataInput) {
             // A jump through history publishes once, not once per page of offscreen messages.
             const existing = store.session.message[sessionID] ?? []
             const ids = new Set(existing.map((item) => item.id))
-            const messages = [...fetched.reverse().filter((item) => !ids.has(item.id)), ...existing]
+            const older = fetched.reverse().filter((item) => !ids.has(item.id))
+            const messages = [...older, ...existing]
             batch(() => {
               options?.beforePublish?.()
               messageIndex.set(sessionID, new Map(messages.map((item, position) => [item.id, position])))
               setStore("session", "message", sessionID, reconcile(messages))
+              if (older.length > 0) message.revise(sessionID)
               setStore("session", "messageCursor", sessionID, next)
             })
             return true

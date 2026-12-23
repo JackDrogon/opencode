@@ -21,18 +21,18 @@ export function rowWeight(
   return visit(row, 0)
 }
 
-/** First row index such that rows [index, end) spend at least `budget`. */
-export function rowsBefore(weights: readonly number[], end: number, budget: number) {
+/** First row index such that rows [index, end) spend at least `budget`. Weighs only those rows. */
+export function rowsBefore(weight: (index: number) => number, end: number, budget: number) {
   let index = end
   let spent = 0
-  while (index > 0 && spent < budget) spent += weights[--index]
+  while (index > 0 && spent < budget) spent += weight(--index)
   return index
 }
 
-/** End row index such that rows [start, index) spend at least `budget`. */
-export function rowsAfter(weights: readonly number[], start: number, budget: number) {
+/** End row index, at most `length`, such that rows [start, index) spend at least `budget`. Weighs only those rows. */
+export function rowsAfter(weight: (index: number) => number, length: number, start: number, budget: number) {
   let index = start
   let spent = 0
-  while (index < weights.length && spent < budget) spent += weights[index++]
+  while (index < length && spent < budget) spent += weight(index++)
   return index
 }

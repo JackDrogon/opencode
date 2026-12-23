@@ -3,7 +3,7 @@ import { createHistoryPrepend } from "../../../src/routes/session/history"
 
 test("loads older history and applies the deferred scroll after layout", async () => {
   let resolveLoad: (() => void) | undefined
-  const scrolled: number[] = []
+  const scrolled: [number, boolean][] = []
   const prepend = createHistoryPrepend({
     sessionID: () => "session-1",
     more: () => true,
@@ -13,7 +13,7 @@ test("loads older history and applies the deferred scroll after layout", async (
       }),
     afterLayout: (continuation) => continuation(),
     active: (sessionID) => sessionID === "session-1",
-    scrollBy: (amount) => scrolled.push(amount),
+    scrollBy: (amount, handedOff) => scrolled.push([amount, handedOff]),
   })
 
   expect(prepend(-4)).toBe(true)
@@ -22,7 +22,7 @@ test("loads older history and applies the deferred scroll after layout", async (
   await Promise.resolve()
   await Promise.resolve()
 
-  expect(scrolled).toEqual([-4])
+  expect(scrolled).toEqual([[-4, false]])
 })
 
 test("releases the history load after a failed request", async () => {
@@ -84,14 +84,14 @@ test("continues navigation after the prepended page is laid out", async () => {
       continuation()
     },
     active: () => true,
-    scrollBy: () => events.push("scrolled"),
+    scrollBy: (_, handedOff) => events.push(`scrolled: ${handedOff}`),
   })
 
   expect(prepend(0, () => events.push("continued"))).toBe(true)
   await Promise.resolve()
   await Promise.resolve()
 
-  expect(events).toEqual(["loaded", "layout", "scrolled", "continued"])
+  expect(events).toEqual(["loaded", "layout", "scrolled: true", "continued"])
 })
 
 test.each(["success", "failure", "cancel", "takeover"])("settles superseded prepend navigation (%s)", async (mode) => {
@@ -104,7 +104,7 @@ test.each(["success", "failure", "cancel", "takeover"])("settles superseded prep
     loadMore: () => load.promise,
     afterLayout: (continuation) => layout.push(continuation),
     active: () => true,
-    scrollBy: (amount) => events.push(amount),
+    scrollBy: (amount, handedOff) => events.push(amount, `handed off: ${handedOff}`),
   })
   prepend(-4, () => events.push("obsolete"))
   prepend.cancel()
@@ -117,7 +117,11 @@ test.each(["success", "failure", "cancel", "takeover"])("settles superseded prep
   expect(events).toEqual(mode === "failure" ? ["jump"] : [])
   layout.shift()?.()
   expect(events).toEqual(
-    mode === "failure" ? ["jump"] : mode === "success" ? [0, "jump"] : mode === "takeover" ? [-8] : [0],
+    mode === "failure"
+      ? ["jump"]
+      : mode === "success"
+        ? [0, "handed off: true", "jump"]
+        : [mode === "takeover" ? -8 : 0, "handed off: false"],
   )
   prepend.after(() => events.push("idle"))
   expect(events.at(-1)).toBe("idle")

@@ -5,8 +5,8 @@ import { createStore } from "solid-js/store"
 import { SessionTurn } from "@opencode/util/session-turn"
 import {
   cacheReuseDrop,
-  messageBoundaryIDs,
   reduceSessionRows as reduceRows,
+  rowBoundaryID,
   sessionRowID,
   type SessionRow,
   sideThreadNoticeIndex,
@@ -14,6 +14,9 @@ import {
 
 const reduceSessionRows = (messages: SessionMessageInfo[], inputs = new Set<string>(), turnTokens = false) =>
   reduceRows(messages, inputs, turnTokens, "medium")
+
+const boundaryIDs = (rows: SessionRow[], messages: SessionMessageInfo[]) =>
+  rows.map((_, index) => rowBoundaryID(rows, index, (id) => messages.find((message) => message.id === id)))
 
 test("indexed tail footer calculations do not subscribe to an unrelated history prefix", () => {
   createRoot((dispose) => {
@@ -196,7 +199,63 @@ test("assigns assistant boundaries to the first rendered row instead of the firs
   ]
   const rows = reduceSessionRows(messages)
 
-  expect(messageBoundaryIDs(rows, messages)).toEqual(["user-1", "assistant-1", undefined, undefined, undefined])
+  expect(boundaryIDs(rows, messages)).toEqual(["user-1", "assistant-1", undefined, undefined, undefined])
+})
+
+test("returns no message boundary for an out-of-bounds row", () => {
+  const message: SessionMessageInfo = { type: "user", id: "user-1", text: "Question", time: { created: 0 } }
+  const rows = reduceSessionRows([message])
+  const lookup = (id: string) => (id === message.id ? message : undefined)
+  expect(rowBoundaryID(rows, -1, lookup)).toBeUndefined()
+  expect(rowBoundaryID(rows, rows.length, lookup)).toBeUndefined()
+})
+
+test("a row's boundary matches the first row that shows its message, reading only back to another message", () => {
+  const step = (id: string, content: SessionMessageAssistant["content"], finish?: "stop") => ({
+    ...assistant(id, content),
+    ...(finish ? { finish } : {}),
+    tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+  const read = (id: string) => ({ type: "tool" as const, id, name: "read", state: pending(), time: { created: 1 } })
+  const thought = { type: "reasoning" as const, text: "Thinking" }
+  const messages: SessionMessageInfo[] = [
+    { type: "user", id: "user-1", text: "Explore", time: { created: 0 } },
+    // Shows no row of its own, so its turn's usage is the first row that shows it.
+    step("assistant-0", []),
+    step("assistant-1", [thought, read("read-1")]),
+    step("assistant-2", [read("read-2")]),
+    step("assistant-3", [{ type: "text", text: "Found it" }], "stop"),
+    { type: "user", id: "user-2", text: " ", time: { created: 1 } },
+    step("assistant-4", [read("read-3"), thought]),
+    {
+      type: "synthetic",
+      id: "instruction-1",
+      text: "AGENTS.md",
+      description: "Loaded AGENTS.md",
+      metadata: { instruction: { paths: ["AGENTS.md"] } },
+      time: { created: 2 },
+    },
+    step("assistant-5", [read("read-4")]),
+    { type: "user", id: "steer", text: "Also this", time: { created: 3 } },
+  ]
+  // The first row that shows each message, found by looking at every earlier row.
+  const reference = (rows: SessionRow[]) => {
+    const shows = (row: SessionRow) => rowBoundaryID([row], 0, (id) => messages.find((message) => message.id === id))
+    const seen = new Set<string>()
+    return rows.map((row) => {
+      const id = shows(row)
+      if (!id || seen.has(id)) return undefined
+      seen.add(id)
+      return id
+    })
+  }
+  for (const verbosity of ["low", "medium", "high"] as const)
+    for (const turnTokens of [false, true]) {
+      const rows = reduceRows(messages, new Set(["steer"]), turnTokens, verbosity)
+      const boundaries = boundaryIDs(rows, messages)
+      expect(boundaries).toEqual(reference(rows))
+      if (turnTokens) expect(boundaries[rows.findIndex((row) => row.type === "turn-usage")]).toBe("assistant-0")
+    }
 })
 
 test("assigns stable IDs to tool rows for direct navigation", () => {
@@ -208,7 +267,7 @@ test("assigns stable IDs to tool rows for direct navigation", () => {
     assistant("assistant-2", [{ type: "tool", id: "shell-2", name: "shell", state: pending(), time: { created: 3 } }]),
   ]
   const rows = reduceSessionRows(messages)
-  const boundaries = messageBoundaryIDs(rows, messages)
+  const boundaries = boundaryIDs(rows, messages)
 
   expect(rows.map((row, index) => sessionRowID(row, boundaries[index]))).toEqual([
     "assistant-1",

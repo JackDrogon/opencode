@@ -116,7 +116,8 @@ function stepTokens(step: Message) {
 }
 
 export function legacy(messages: readonly Message[]) {
-  return !messages.some((message) => message.type === "idle")
+  // From the end: a session with idle markers has one among its latest messages, so a reactive caller reads only those.
+  return !messages.findLast((message) => message.type === "idle")
 }
 
 function turnSteps(messages: readonly Message[], message: Message, options: Options) {

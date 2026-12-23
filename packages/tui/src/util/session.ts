@@ -1,5 +1,6 @@
 import type { JobInfo, ModelInfo, SessionMessageInfo } from "@opencode/client"
 import { lastAssistantWithUsage } from "@opencode/client/solid"
+import { unwrap } from "solid-js/store"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { Locale } from "./locale"
 
@@ -57,14 +58,16 @@ export function contextUsage(
   const model = models?.find((model) => model.providerID === last.model.providerID && model.id === last.model.id)
   const promptTokens =
     Math.max(0, last.tokens.input) + Math.max(0, last.tokens.cache.read) + Math.max(0, last.tokens.cache.write)
+  // The history goes last, and on the plain list: through the store it would read every message and subscribe the
+  // caller to all of them. A step's tokens settle when it ends, which also changes `last`, so the caller still runs.
   const hasCacheSupport =
     last.tokens.cache.read > 0 ||
     last.tokens.cache.write > 0 ||
-    messages.some(
+    Boolean(model?.cost?.some((tier) => tier.cache.read > 0 || tier.cache.write > 0)) ||
+    unwrap(messages).some(
       (message) =>
         message.type === "assistant" && ((message.tokens?.cache.read ?? 0) > 0 || (message.tokens?.cache.write ?? 0) > 0),
-    ) ||
-    Boolean(model?.cost?.some((tier) => tier.cache.read > 0 || tier.cache.write > 0))
+    )
   const cacheHitPercent = hasCacheSupport ? SessionTurn.cacheHitPercent(last.tokens) : undefined
   return {
     tokens,
@@ -166,6 +169,20 @@ export function jobLabel(messages: readonly SessionMessageInfo[], job: ListedJob
   const title = job.path.split(/[\\/]/).at(-1) || job.path
   if (job.kind === "image") return { kind: "Image", title, detail: job.model }
   return { kind: "Video", title }
+}
+
+/**
+ * The latest step that has not completed. Once every step has, a search through the store reads every message and
+ * subscribes the caller to all of them, so search the plain list. Through the store read only what changes the answer:
+ * the message count (a new step), the latest step's completion (a retry reopens it) and the match's completion.
+ */
+export function runningStep(messages: readonly SessionMessageInfo[]) {
+  if (messages.length === 0) return
+  const list = unwrap(messages)
+  const latest = messages[list.findLastIndex((message) => message.type === "assistant")]
+  if (latest?.type === "assistant" && !latest.time.completed) return latest
+  const match = messages[list.findLastIndex((message) => message.type === "assistant" && !message.time.completed)]
+  return match?.type === "assistant" && !match.time.completed ? match : undefined
 }
 
 // A job's progress as its row shows it: the share done when the job reports one, else the step it names.

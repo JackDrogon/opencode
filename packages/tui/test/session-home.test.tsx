@@ -396,6 +396,8 @@ test.each([
     await setup.waitForFrame((frame) => frame.includes("History message 0059"))
     setup.mockInput.pressKey("F7")
     await setup.waitForFrame((frame) => frame.includes("History message 0060"))
+    // The chunk mounts a slice per frame after the first rows show.
+    await setup.waitFor(() => mounted().length >= 120)
     expect(mounted().map((child) => child.id)).toEqual(messages.slice(0, 120).map((message) => message.id))
     setup.mockInput.pressKey("F8")
     await setup.waitForFrame(

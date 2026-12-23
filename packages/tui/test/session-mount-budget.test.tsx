@@ -129,6 +129,12 @@ test("an expanded group spends the mounting budget that older rows used", async 
     setup.mockInput.pressKey("l", { ctrl: true, shift: true })
     await setup.waitForFrame((frame) => !frame.includes("Read 99.ts") && frame.includes("Explored: 100 reads"))
     await setup.waitForVisualIdle({ quietFrames: 3 })
+    // Back at the bottom what navigation mounted stays mounted, well within the retained budget.
+    expect(mounted("user-0")).toBe(true)
+    // A resize there releases it, back to the 40-entry tail.
+    setup.resize(90, 30)
+    await setup.renderOnce()
+    await setup.waitForVisualIdle({ quietFrames: 3 })
     expect(mounted("user-18")).toBe(true)
     expect(mounted("user-17")).toBe(false)
   } finally {

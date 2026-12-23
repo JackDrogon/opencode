@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
-import type { LocationRef, OpenCodeEvent } from "@opencode/client"
+import type { LocationRef, OpenCodeEvent, SessionMessageInfo } from "@opencode/client"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Event } from "@opencode/schema/event"
 import { Expected } from "../../../../core/test/lib/session-message"
@@ -18,7 +18,7 @@ import { ThemeProvider } from "../../../src/context/theme"
 import { Composer } from "../../../src/routes/session/composer"
 import { DialogProvider } from "../../../src/ui/dialog"
 import { ToastProvider } from "../../../src/ui/toast"
-import { createSessionRows, type SessionRow } from "../../../src/routes/session/rows"
+import { createSessionRows, reduceSessionRows, type SessionRow } from "../../../src/routes/session/rows"
 import { groupRefs } from "../../../src/routes/session/grouping/session"
 import { unwrap } from "solid-js/store"
 import { createApi, createEventStream, createFetch, directory, json, worktree } from "../../fixture/tui-client"
@@ -1025,6 +1025,453 @@ test("completes exploration and keeps live rows when a queued prompt is promoted
     expect(rows.find((row) => row.type === "part")).toBe(text)
   } finally {
     app.renderer.destroy()
+  }
+})
+
+for (const verbosity of ["low", "medium", "high"] as const)
+  test(`keeps the rows a reload shows through a live run without projecting the history again (${verbosity})`, async () => {
+    const events = createEventStream()
+    const sessionID = `session-tail-${verbosity}`
+    const model = { id: "model", providerID: "provider" }
+    // Twelve finished turns, each a thought and an answer.
+    const history: SessionMessageInfo[] = Array.from({ length: 12 }, (_, turn): SessionMessageInfo[] => [
+      { type: "user", id: `msg_h${turn}_user`, text: `Question ${turn}`, time: { created: turn * 10 } },
+      {
+        type: "assistant",
+        id: `msg_h${turn}_step`,
+        agent: "build",
+        model,
+        finish: "stop",
+        content: [
+          { type: "reasoning", text: `Thought ${turn}` },
+          { type: "text", text: `Answer ${turn}` },
+        ],
+        time: { created: turn * 10 + 1, completed: turn * 10 + 2 },
+      },
+      { type: "idle", id: `msg_h${turn}_idle`, outcome: "succeeded", time: { created: turn * 10 + 3 } },
+    ]).flat()
+    const calls = createFetch((url) => {
+      if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: history.toReversed(), cursor: {} })
+    }, events)
+    let rows!: ReturnType<typeof createSessionRows>
+    let client!: ReturnType<typeof useClient>
+    let data!: ReturnType<typeof useData>
+    let synced = false
+    let projections = 0
+
+    function Probe() {
+      client = useClient()
+      data = useData()
+      rows = createSessionRows(
+        () => sessionID,
+        () => (synced = true),
+        undefined,
+        () => projections++,
+      )
+      return <box />
+    }
+
+    const app = await testRender(() => (
+      <TestTuiContexts>
+        <ClientProvider api={createApi(calls.fetch)}>
+          <ConfigProvider config={createTuiResolvedConfig({ session: { verbosity } })}>
+            <DataProviderBase directory={process.cwd()}>
+              <LocationProvider>
+                <SyncLocation />
+                <Probe />
+              </LocationProvider>
+            </DataProviderBase>
+          </ConfigProvider>
+        </ClientProvider>
+      </TestTuiContexts>
+    ))
+
+    try {
+      await wait(() => client.connection.status() === "connected")
+      await wait(() => synced)
+
+      // What a reload projects from the same messages.
+      const reload = () =>
+        reduceSessionRows(
+          unwrap(data.session.message.list(sessionID)),
+          new Set(data.session.input.list(sessionID)),
+          false,
+          verbosity,
+        )
+      // Counts how often the rows read the oldest answer, which no live event can reach.
+      let reads = 0
+      let counting = true
+      const oldest = unwrap(data.session.message.get(sessionID, "msg_h0_step"))
+      if (oldest?.type !== "assistant") throw new Error("Expected the oldest step")
+      const answer = oldest.content[1]
+      Object.defineProperty(answer, "text", {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          if (counting) reads++
+          return "Answer 0"
+        },
+      })
+      expect(unwrap(rows)).toEqual(reload())
+      expect(reads).toBeGreaterThan(0)
+      reads = 0
+      const first = rows[1]
+
+      // A row that keeps its identity keeps its store object, or its view would mount again.
+      const identity = (row: SessionRow) =>
+        row.type === "group"
+          ? JSON.stringify([row.kind, groupRefs(row, true)[0]])
+          : row.type === "part"
+            ? JSON.stringify([row.type, row.ref])
+            : JSON.stringify([
+                row.type,
+                "messageID" in row ? row.messageID : row.type === "turn-usage" ? row.messageIDs[0] : row.inboxID,
+              ])
+      let seq = 0
+      const at = (created: number) => ({ id: `evt_tail_${++seq}`, created })
+      const step = (id: string) => ({ sessionID, assistantMessageID: id })
+      const send = async (event: OpenCodeEvent) => {
+        const streamsAtTail =
+          (event.type === "session.text.delta" ||
+            event.type === "session.reasoning.delta" ||
+            event.type === "session.tool.called" ||
+            event.type === "session.tool.success") &&
+          data.session.message.list(sessionID).at(-1)?.id === event.data.assistantMessageID
+        const before = projections
+        const objects = new Map(unwrap(rows).map((row) => [identity(row), row]))
+        emitEvent(events, event)
+        await Bun.sleep(25)
+        if (streamsAtTail)
+          expect({ event: event.type, projections }).toEqual({ event: event.type, projections: before })
+        counting = false
+        expect(unwrap(rows)).toEqual(reload())
+        const replaced = unwrap(rows).filter((row) => objects.has(identity(row)) && objects.get(identity(row)) !== row)
+        expect({ event: event.type, replaced: replaced.map(identity) }).toEqual({ event: event.type, replaced: [] })
+        counting = true
+      }
+      const prompt = async (id: string, text: string, created: number) => {
+        await send({
+          ...at(created),
+          type: "session.inbox.enqueued",
+          durable: durable(sessionID, seq),
+          data: { sessionID, inboxID: id, item: { type: "user", payload: { text }, delivery: "steer" } },
+        })
+        await send({
+          ...at(created + 1),
+          type: "session.inbox.delivered",
+          durable: durable(sessionID, seq),
+          data: { sessionID, inboxID: id },
+        })
+      }
+      const tool = async (assistantMessageID: string, id: string, name: string, created: number) => {
+        const data = { ...step(assistantMessageID), id }
+        await send({
+          ...at(created),
+          type: "session.tool.input.started",
+          durable: durable(sessionID, seq),
+          data: { ...data, name },
+        })
+        await send({
+          ...at(created + 1),
+          type: "session.tool.called",
+          durable: durable(sessionID, seq),
+          data: { ...data, executed: true, input: { path: "config.json" } },
+        })
+        await send({
+          ...at(created + 2),
+          type: "session.tool.success",
+          durable: durable(sessionID, seq, 2),
+          data: { ...data, executed: true, content: [{ type: "text", text: "Done" }] },
+        })
+      }
+      const started = (assistantMessageID: string, created: number) =>
+        send({
+          ...at(created),
+          type: "session.step.started",
+          durable: durable(sessionID, seq),
+          data: { ...step(assistantMessageID), agent: "build", model, started: created },
+        })
+      const thought = async (assistantMessageID: string, text: string, created: number) => {
+        const data = { ...step(assistantMessageID), ordinal: 0 }
+        await send({ ...at(created), type: "session.reasoning.started", durable: durable(sessionID, seq), data })
+        await send({ ...at(created + 1), type: "session.reasoning.delta", data: { ...data, delta: text } })
+        await send({
+          ...at(created + 2),
+          type: "session.reasoning.ended",
+          durable: durable(sessionID, seq),
+          data: { ...data, text },
+        })
+      }
+      const say = async (assistantMessageID: string, text: string, created: number) => {
+        const data = { ...step(assistantMessageID), ordinal: 0 }
+        await send({ ...at(created), type: "session.text.started", durable: durable(sessionID, seq), data })
+        await send({ ...at(created + 1), type: "session.text.delta", data: { ...data, delta: text } })
+      }
+      const tokens = { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+
+      const ended = (assistantMessageID: string, finish: "tool-calls" | "stop", created: number) =>
+        send({
+          ...at(created),
+          type: "session.step.ended",
+          durable: durable(sessionID, seq),
+          data: { ...step(assistantMessageID), finish, cost: 0, tokens },
+        })
+      const steer = (id: string, text: string, created: number) =>
+        send({
+          ...at(created),
+          type: "session.inbox.enqueued",
+          durable: durable(sessionID, seq),
+          data: { sessionID, inboxID: id, item: { type: "user", payload: { text }, delivery: "steer" } },
+        })
+      const delivered = (id: string, created: number) =>
+        send({
+          ...at(created),
+          type: "session.inbox.delivered",
+          durable: durable(sessionID, seq),
+          data: { sessionID, inboxID: id },
+        })
+
+      // Tool steps that steers and an instruction load join, as an agent runs.
+      await prompt("msg_live_user", "Run it", 1_000)
+      await started("msg_live_a1", 1_010)
+      await thought("msg_live_a1", "Plan", 1_020)
+      await tool("msg_live_a1", "call_read_1", "read", 1_030)
+      await say("msg_live_a1", "Reading", 1_040)
+      await tool("msg_live_a1", "call_shell_1", "shell", 1_050)
+      await ended("msg_live_a1", "tool-calls", 1_060)
+      // Delivered between two steps: the footer must leave the step before it.
+      await steer("msg_live_steer", "Also check", 1_070)
+      await delivered("msg_live_steer", 1_075)
+      await started("msg_live_a2", 1_080)
+      await thought("msg_live_a2", "Check more", 1_100)
+      await tool("msg_live_a2", "call_read_2", "read", 1_110)
+      await steer("msg_live_steer_2", "And this", 1_115)
+      await ended("msg_live_a2", "tool-calls", 1_116)
+      // Delivered once the next step runs, so it follows that step.
+      await started("msg_live_a2b", 1_117)
+      await delivered("msg_live_steer_2", 1_118)
+      await send({
+        ...at(1_120),
+        type: "session.synthetic",
+        durable: durable(sessionID, seq),
+        data: {
+          sessionID,
+          text: "Instructions",
+          description: "Loaded nested/AGENTS.md",
+          metadata: { instruction: { paths: ["nested/AGENTS.md"] } },
+        },
+      })
+      await say("msg_live_a2b", "Both read", 1_130)
+      await ended("msg_live_a2b", "stop", 1_140)
+      await send({
+        ...at(1_150),
+        type: "session.execution.succeeded",
+        durable: durable(sessionID, seq),
+        data: { sessionID },
+      })
+
+      // A step that retries and then fails, then a compaction.
+      await prompt("msg_live_user_2", "Try again", 2_000)
+      await started("msg_live_a3", 2_010)
+      await say("msg_live_a3", "Trying", 2_020)
+      await send({
+        ...at(2_030),
+        type: "session.retry.scheduled",
+        durable: durable(sessionID, seq),
+        data: {
+          ...step("msg_live_a3"),
+          attempt: 2,
+          at: 2_100,
+          error: { type: "provider.transport", message: "Disconnected" },
+        },
+      })
+      await started("msg_live_a3", 2_100)
+      await send({
+        ...at(2_110),
+        type: "session.step.failed",
+        durable: durable(sessionID, seq),
+        data: { ...step("msg_live_a3"), error: { type: "provider.transport", message: "Disconnected" } },
+      })
+      await send({
+        ...at(2_200),
+        type: "session.compaction.started",
+        durable: durable(sessionID, seq),
+        data: { sessionID, reason: "manual" },
+      })
+      await send({
+        ...at(2_210),
+        type: "session.compaction.ended",
+        durable: durable(sessionID, seq),
+        data: { sessionID, reason: "manual", text: "Summary" },
+      })
+
+      expect(rows.at(-1)).toMatchObject({ type: "message" })
+      expect(rows.some((row) => row.type === "assistant-footer" && row.messageID === "msg_live_a3")).toBe(true)
+      expect(rows[1]).toBe(first)
+      expect(reads).toBe(0)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+async function sessionRowsFixture(initial: SessionMessageInfo[]) {
+  const sessionID = "session-row-projection"
+  const events = createEventStream()
+  const server = { messages: initial }
+  const calls = createFetch((url) => {
+    if (url.pathname === `/api/session/${sessionID}/message`)
+      return json({ data: server.messages.toReversed(), cursor: {} })
+    if (url.pathname === `/api/session/${sessionID}/inbox`) return json({ data: [] })
+  }, events)
+  let synced = false
+  let data!: ReturnType<typeof useData>
+  let rows!: ReturnType<typeof createSessionRows>
+
+  function Probe() {
+    data = useData()
+    rows = createSessionRows(
+      () => sessionID,
+      () => (synced = true),
+    )
+    return <box />
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ClientProvider api={createApi(calls.fetch)}>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ClientProvider>
+      </TestTuiContexts>
+    ),
+    { width: 80, height: 24 },
+  )
+
+  return {
+    sessionID,
+    server,
+    rows,
+    message: data.session.message,
+    async ready() {
+      await wait(() => synced)
+      await data.session.pending.sync(sessionID)
+    },
+    messages: () => data.session.message.list(sessionID),
+    reload: () => reduceSessionRows(unwrap(data.session.message.list(sessionID)), new Set(), false, "medium"),
+    emit: (event: OpenCodeEvent) => emitEvent(events, event),
+    destroy: () => app.renderer.destroy(),
+  }
+}
+
+test("completing a compaction closes instructions even before any assistant message", async () => {
+  const setup = await sessionRowsFixture([
+    { type: "user", id: "msg_question", text: "Question", time: { created: 1 } },
+    {
+      type: "synthetic",
+      id: "msg_instruction",
+      text: "Instructions",
+      description: "Loaded AGENTS.md",
+      metadata: { instruction: { paths: ["AGENTS.md"] } },
+      time: { created: 2 },
+    },
+    {
+      type: "compaction",
+      id: "msg_compaction",
+      status: "running",
+      reason: "manual",
+      summary: "",
+      metadata: { keep: true },
+      time: { created: 3 },
+    },
+  ])
+  try {
+    await setup.ready()
+    expect(setup.rows[1]).toMatchObject({ type: "group", kind: "instructions", completed: false })
+    setup.emit({
+      id: "evt_compaction_finished",
+      created: 4,
+      type: "session.compaction.ended",
+      durable: durable(setup.sessionID),
+      data: { sessionID: setup.sessionID, reason: "manual", text: "Summary" },
+    })
+    await wait(() => {
+      const compaction = setup.messages()[2]
+      return compaction?.type === "compaction" && compaction.status === "completed"
+    })
+    expect(setup.messages()[2]).toMatchObject({
+      id: "msg_compaction",
+      metadata: { keep: true },
+      time: { created: 3 },
+    })
+    expect(setup.rows[1]).toMatchObject({ type: "group", kind: "instructions", completed: true })
+    expect(unwrap(setup.rows)).toEqual(setup.reload())
+  } finally {
+    setup.destroy()
+  }
+})
+
+test("reprojects replacements and in-place updates from a same-length message sync", async () => {
+  const setup = await sessionRowsFixture([
+    { type: "user", id: "msg_question", text: "Question", time: { created: 1 } },
+    { type: "synthetic", id: "msg_instruction", text: "Instructions", time: { created: 2 } },
+    { type: "user", id: "msg_fence", text: "Follow-up", time: { created: 3 } },
+    { type: "user", id: "msg_previous", text: "Previous", time: { created: 4 } },
+  ])
+  try {
+    await setup.ready()
+    expect(setup.rows.map((row) => row.type)).toEqual(["message", "message", "message"])
+    const instruction = setup.messages()[1]
+    if (instruction?.type !== "synthetic") throw new Error("Expected the synthetic instruction")
+    setup.server.messages = setup.server.messages
+      .with(1, {
+        ...unwrap(instruction),
+        description: "Loaded AGENTS.md",
+        metadata: { instruction: { paths: ["AGENTS.md"] } },
+      })
+      .with(3, { type: "user", id: "msg_replacement", text: "Replacement", time: { created: 5 } })
+    setup.message.invalidate(setup.sessionID)
+    await setup.message.sync(setup.sessionID)
+
+    expect(setup.messages()).toHaveLength(4)
+    expect(setup.messages()[1]).toBe(instruction)
+    expect(setup.rows[1]).toMatchObject({ type: "group", kind: "instructions", completed: true })
+    expect(setup.rows.at(-1)).toEqual({ type: "message", messageID: "msg_replacement" })
+    expect(unwrap(setup.rows)).toEqual(setup.reload())
+  } finally {
+    setup.destroy()
+  }
+})
+
+test("reprojects a revert and idle insertion published in one event batch without a length change", async () => {
+  const setup = await sessionRowsFixture([
+    { type: "user", id: "msg_question", text: "Question", time: { created: 1 } },
+    { type: "user", id: "msg_reverted", text: "Reverted", time: { created: 2 } },
+  ])
+  try {
+    await setup.ready()
+    expect(setup.rows).toHaveLength(2)
+    setup.emit({
+      id: "evt_revert_committed",
+      created: 3,
+      type: "session.revert.committed",
+      durable: durable(setup.sessionID, 1),
+      data: { sessionID: setup.sessionID, to: "msg_reverted" },
+    })
+    setup.emit({
+      id: "evt_interrupted",
+      created: 4,
+      type: "session.execution.interrupted",
+      durable: durable(setup.sessionID, 2),
+      data: { sessionID: setup.sessionID, reason: "user" },
+    })
+    await wait(() => setup.messages().at(-1)?.type === "idle")
+    expect(setup.messages()).toHaveLength(2)
+    expect(setup.rows).toEqual([{ type: "message", messageID: "msg_question" }])
+    expect(unwrap(setup.rows)).toEqual(setup.reload())
+  } finally {
+    setup.destroy()
   }
 })
 

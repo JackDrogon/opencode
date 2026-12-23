@@ -110,6 +110,7 @@ import { useMediaSources } from "../../component/media/source"
 import { useClipboard } from "../../context/clipboard"
 import { nextThinkingMode, type ThinkingMode } from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
+import { runningStep } from "../../util/session"
 import { collapseShellOutput, collapseToolOutput } from "../../util/collapse-tool-output"
 import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { usePathFormatter } from "../../context/path-format"
@@ -121,8 +122,8 @@ import {
   createSessionRows,
   endsTurn,
   sideThreadNoticeIndex,
-  messageBoundaryIDs,
   resolvePart,
+  rowBoundaryID,
   sessionRowID,
   type CacheUsage,
   type PartRef,
@@ -175,7 +176,13 @@ const BACKGROUND_TOOL_HINT_DELAY = 3_000
 // Budgets count rendered entries (see mount-budget.ts); a collapsed group costs one.
 // The tail comfortably overfills a tall viewport; older rows mount as the reader approaches them.
 const TRANSCRIPT_TAIL_ROWS = 40
+const TRANSCRIPT_RESTORE_RADIUS = Math.floor(TRANSCRIPT_TAIL_ROWS / 2)
 const TRANSCRIPT_BACKFILL_CHUNK = 60
+// A chunk mounts this much per frame: a whole one in one frame took 40 to 100 ms in tool and table history.
+const TRANSCRIPT_REVEAL_SLICE = 10
+// Back at the bottom, up to this much of what the reader had mounted stays mounted, so scrolling up again mounts
+// nothing. The bound keeps a long run, or a jump that mounted the whole transcript, from staying mounted for good.
+const TRANSCRIPT_RETAINED_ROWS = 300
 
 export function Session(props: {
   /** Renders this session embedded inside a panel instead of owning the routed page. */
@@ -220,7 +227,6 @@ export function Session(props: {
   const promptRef = usePromptRef()
   const session = createMemo(() => data.session.get(currentSessionID()))
   const messages = () => data.session.message.list(currentSessionID())
-  const messageIndexes = createMemo(() => new Map(messages().map((message, index) => [message.id, index])))
   const legacy = createMemo(() => SessionTurn.legacy(messages()))
   const messagesBeforeRevert = () => {
     const messageID = session()?.revert?.messageID
@@ -430,7 +436,6 @@ export function Session(props: {
       if (window.end !== undefined) setVisibleRowsEnd(window.end + shift)
     },
   )
-  const boundaries = createMemo(() => messageBoundaryIDs(rows, messages()))
   const anchors = createTimelineAnchors()
   const [navigationMessage, setNavigationMessage] = createSignal<string>()
   const [navigationSlack, setNavigationSlack] = createSignal(0)
@@ -505,17 +510,24 @@ export function Session(props: {
 
   let seeded = false
   let sent = false
-  let restored = false
+  const [restored, setRestored] = createSignal(false)
   let scroll: ScrollBoxRenderable
   createEffect(() => {
-    if (restored || !synced() || !rowsSynced() || !scroll || scroll.isDestroyed) return
-    restored = true
-    // Initial synchronization can finish after the reader has already navigated.
-    if (!isAwayFromBottom()) restoreScrollPosition()
+    if (restored() || !synced() || !rowsSynced() || !scroll || scroll.isDestroyed) return
+    const pending = pendingRestoreWindow()
+    // When a saved scroll anchor pre-seeded a bounded window before restoration, `visibleEnd() < rows.length`
+    // is caused by that pending window itself, not by user navigation.
+    const navigated = !pending && isAwayFromBottom()
+    batch(() => {
+      setRestored(true)
+      // Initial synchronization can finish after the reader has already navigated.
+      if (!navigated) restoreScrollPosition()
+    })
   })
   let awayTimer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => {
     if (awayTimer) clearTimeout(awayTimer)
+    stopReveal()
     props.scrollRef?.(undefined)
     prependHistory.cancel()
     firstJump()?.()
@@ -555,26 +567,84 @@ export function Session(props: {
   // mount on demand near the top, keeping inactive tabs cheap to tear down. While the reader stays
   // at the bottom the hidden span follows appends; leaving the bottom pins it to preserve the viewport.
   const [hiddenRows, setHiddenRows] = createSignal<number>()
+  const [prependPinned, setPrependPinned] = createSignal(false)
   const [visibleRowsEnd, setVisibleRowsEnd] = createSignal<number>()
-  const weights = createMemo(() =>
-    rows.map((row) =>
-      rowWeight(row, {
-        expanded: groupExpanded,
-        grouped: groupedKind,
-      }),
-    ),
-  )
-  const hidden = createMemo(() =>
-    Math.min(hiddenRows() ?? Infinity, rowsBefore(weights(), rows.length, TRANSCRIPT_TAIL_ROWS)),
-  )
-  const visibleEnd = createMemo(() => Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length)))
+  // How much the span at the bottom keeps mounted: the tail, or what the reader had when they came back down.
+  const [tailRows, setTailRows] = createSignal(TRANSCRIPT_TAIL_ROWS)
+  // Weighed on demand: a budget reads only the rows it walks over, so a change elsewhere in a long transcript costs nothing.
+  const weight = (index: number) =>
+    rowWeight(rows[index]!, {
+      expanded: groupExpanded,
+      grouped: groupedKind,
+    })
+  // When returning to a scrolled-up session, mount directly around the saved anchor before `restoreScrollPosition()`
+  // settles so the transcript does not mount and immediately tear down the tail 40 rows.
+  const pendingRestoreWindow = createMemo(() => {
+    if (restored() || hiddenRows() !== undefined || visibleRowsEnd() !== undefined) return
+    const anchor = sessionTabs.scrollAnchor(sessionID)
+    if (!anchor) return
+    const index = rows.findIndex((row) => containsAnchor(row, anchor.target))
+    if (index === -1) {
+      // Only hold the empty placeholder while waiting for the initial connected fetch to populate rows;
+      // if rows are already loaded without the anchor or we are offline, let the normal tail mount.
+      if (rows.length === 0 && client.connection.status() === "connected") return { start: 0, end: 0 }
+      return
+    }
+    const start = rowsBefore(weight, index, TRANSCRIPT_RESTORE_RADIUS)
+    const end = rowsAfter(weight, rows.length, index, TRANSCRIPT_RESTORE_RADIUS)
+    return { start, end }
+  })
+  /** Commits the pre-sync anchor window to real bounds so user scrolling stays bounded and cancels delayed restore. */
+  const claimPendingRestoreWindow = () => {
+    const pending = pendingRestoreWindow()
+    if (!pending) return
+    batch(() => {
+      setHiddenRows(pending.start)
+      setVisibleRowsEnd(pending.end === rows.length ? undefined : pending.end)
+      setRestored(true)
+    })
+  }
+  const hidden = createMemo(() => {
+    const pending = pendingRestoreWindow()
+    if (pending) return pending.start
+    // A pinned window can be shorter than the tail budget while an older page awaits its reveal.
+    const limit = prependPinned() ? rows.length : rowsBefore(weight, rows.length, tailRows())
+    return Math.min(hiddenRows() ?? Infinity, limit)
+  })
+  const visibleEnd = createMemo(() => {
+    const pending = pendingRestoreWindow()
+    if (pending) return pending.end
+    return Math.max(hidden(), Math.min(visibleRowsEnd() ?? rows.length, rows.length))
+  })
   const visibleRows = createMemo(() => rows.slice(hidden(), visibleEnd()))
+  /**
+   * Keeps the mounted rows, and only them, mounted while a page of older history publishes above them: the rebuild
+   * moves the window past the new rows (see `onRebuilt`), which mount later rather than all in the publishing frame.
+   */
+  const keepMountedWindow = (pin = false) => {
+    const start = hidden()
+    if (hiddenRows() === undefined) {
+      if (!pin) return
+      setHiddenRows(start)
+    }
+    if (pin) setPrependPinned(true)
+    const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
+    pendingWindow = window
+    queueMicrotask(() => {
+      if (pendingWindow === window) pendingWindow = undefined
+    })
+  }
+  let prependToken = 0
   const prependHistory = createHistoryPrepend({
     sessionID: () => currentSessionID(),
     more: hasMoreHistory,
     loadMore: async (id) => {
+      // A reader who returns to the bottom while the pages load no longer wants them mounted.
+      prependToken = olderReveal
       const beforePublish = () => {
-        if (currentSessionID() === id) pinAbove()
+        if (currentSessionID() !== id) return
+        pinAbove()
+        keepMountedWindow(prependToken === olderReveal)
       }
       await data.session.message.loadMore(id, { beforePublish })
       await completeGroupBoundary({
@@ -587,29 +657,126 @@ export function Session(props: {
     },
     afterLayout,
     active: (id) => currentSessionID() === id && Boolean(scroll && !scroll.isDestroyed),
-    scrollBy: (amount) => {
-      scroll.scrollBy(amount)
+    scrollBy: (amount, handedOff) => {
+      if (!handedOff && hidden() > 0 && prependToken === olderReveal) return mountOlder(0, amount, true)
+      setPrependPinned(false)
+      if (amount !== 0) scroll.scrollBy(amount)
       updateAwayFromBottom()
     },
   })
+  /**
+   * Reveals mount their rows a slice per frame, so the wheel keeps moving the rows already there between slices.
+   * A slice mounts between frames, never in a layout callback, whose frame would paint it before laying it out.
+   * A scroll waits until enough is mounted on its side to cover it. Each direction owns its own cancellation.
+   */
+  let olderReveal = 0
+  let newerReveal = 0
+  let olderTimer: ReturnType<typeof setTimeout> | undefined
+  let newerTimer: ReturnType<typeof setTimeout> | undefined
   let revealingOlderRows = false
+  let revealingNewerRows = false
+  const stopOlderReveal = () => {
+    olderReveal++
+    if (olderTimer !== undefined) clearTimeout(olderTimer)
+    olderTimer = undefined
+    revealingOlderRows = false
+    setPrependPinned(false)
+    if (scroll && !scroll.isDestroyed) scroll.stickyScroll = !navigationMessage()
+  }
+  const stopNewerReveal = () => {
+    newerReveal++
+    if (newerTimer !== undefined) clearTimeout(newerTimer)
+    newerTimer = undefined
+    revealingNewerRows = false
+  }
+  const stopReveal = () => {
+    stopOlderReveal()
+    stopNewerReveal()
+  }
+  /** Mounts the hidden rows down to index `target`, then scrolls up by `-scrollBy` lines. */
+  const mountOlder = (target: number, scrollBy: number, defer = false) => {
+    const goal = Math.max(0, target)
+    const token = ++olderReveal
+    if (olderTimer !== undefined) clearTimeout(olderTimer)
+    olderTimer = undefined
+    revealingOlderRows = true
+    scroll.stickyScroll = false
+    const slice = (delta: number) => {
+      if (token !== olderReveal) return
+      if (scroll.isDestroyed) return stopOlderReveal()
+      olderTimer = undefined
+      // Rows mounted another way meanwhile, such as by a jump, count as revealed.
+      if (hidden() > goal) {
+        pinAbove()
+        setHiddenRows(Math.max(goal, rowsBefore(weight, hidden(), TRANSCRIPT_REVEAL_SLICE)))
+      }
+      scroll.afterLayout(() => {
+        if (token !== olderReveal) return
+        if (scroll.isDestroyed) return stopOlderReveal()
+        const covered = delta === 0 || scroll.scrollTop >= -delta || hidden() <= goal
+        if (covered) scroll.scrollBy(delta)
+        if (hidden() > goal) {
+          olderTimer = setTimeout(() => slice(covered ? 0 : delta))
+          return
+        }
+        stopOlderReveal()
+        updateAwayFromBottom()
+      })
+    }
+    if (defer) {
+      olderTimer = setTimeout(() => slice(scrollBy))
+      return
+    }
+    slice(scrollBy)
+  }
   const revealOlderRows = (scrollBy = 0) => {
+    claimPendingRestoreWindow()
     const current = hidden()
     if (revealingOlderRows || !scroll || scroll.isDestroyed || scroll.scrollTop > scroll.viewport.height) return false
     if (current === 0) return prependHistory(scrollBy)
-    revealingOlderRows = true
-    scroll.stickyScroll = false
-    pinAbove()
-    setHiddenRows(rowsBefore(weights(), current, TRANSCRIPT_BACKFILL_CHUNK))
-    afterLayout(() => {
-      scroll.scrollBy(scrollBy)
-      scroll.stickyScroll = !navigationMessage()
-      revealingOlderRows = false
-    })
+    mountOlder(rowsBefore(weight, current, TRANSCRIPT_BACKFILL_CHUNK), scrollBy)
     return true
   }
-  let revealingNewerRows = false
+  /** Mounts hidden newer rows up to index `target`, then scrolls down by `scrollBy` lines. */
+  const mountNewer = (target: number, scrollBy: number, defer = false) => {
+    // Clamp against live `rows.length` so shrinking rows (e.g. revert or verbosity change) cannot trap the loop.
+    const goal = () => Math.min(target, rows.length)
+    const token = ++newerReveal
+    if (newerTimer !== undefined) clearTimeout(newerTimer)
+    newerTimer = undefined
+    revealingNewerRows = true
+    const slice = (delta: number) => {
+      if (token !== newerReveal) return
+      if (scroll.isDestroyed) return stopNewerReveal()
+      newerTimer = undefined
+      const limit = goal()
+      if (visibleEnd() < limit) {
+        const next = Math.min(limit, rowsAfter(weight, rows.length, visibleEnd(), TRANSCRIPT_REVEAL_SLICE))
+        setVisibleRowsEnd(next === rows.length ? undefined : next)
+      }
+      scroll.afterLayout(() => {
+        if (token !== newerReveal) return
+        if (scroll.isDestroyed) return stopNewerReveal()
+        const limit = goal()
+        const below = scroll.scrollHeight - scroll.viewport.height - scroll.scrollTop
+        const covered = delta === 0 || below >= delta || visibleEnd() >= limit
+        if (covered) scroll.scrollBy(delta)
+        if (visibleEnd() < limit) {
+          newerTimer = setTimeout(() => slice(covered ? 0 : delta))
+          return
+        }
+        stopNewerReveal()
+        updateAwayFromBottom()
+      })
+    }
+    if (defer) {
+      newerTimer = setTimeout(() => slice(scrollBy))
+      return
+    }
+    slice(scrollBy)
+  }
   const revealNewerRows = (scrollBy = 0) => {
+    claimPendingRestoreWindow()
     const current = visibleEnd()
     if (
       revealingNewerRows ||
@@ -619,19 +786,30 @@ export function Session(props: {
       scroll.scrollTop + scroll.viewport.height < scroll.scrollHeight - scroll.viewport.height
     )
       return false
-    revealingNewerRows = true
-    const next = rowsAfter(weights(), current, TRANSCRIPT_BACKFILL_CHUNK)
-    setVisibleRowsEnd(next === rows.length ? undefined : next)
-    afterLayout(() => {
-      revealingNewerRows = false
-      scroll.scrollBy(scrollBy)
-      updateAwayFromBottom()
-    })
+    mountNewer(rowsAfter(weight, rows.length, current, TRANSCRIPT_BACKFILL_CHUNK), scrollBy)
     return true
+  }
+  /**
+   * Follows the end of the transcript again. What the reader had mounted stays mounted, up to
+   * TRANSCRIPT_RETAINED_ROWS, so scrolling back up does not mount it a second time. Only rows mounted through to the
+   * end can stay: after a jump, the rows between the reader's window and the end are not mounted, and keeping that
+   * window would mount them all at once.
+   */
+  const followEnd = () => {
+    let mounted = 0
+    if (visibleEnd() === rows.length)
+      for (let index = rows.length - 1; index >= hidden() && mounted < TRANSCRIPT_RETAINED_ROWS; index--)
+        mounted += weight(index)
+    batch(() => {
+      stopReveal()
+      setTailRows(Math.max(TRANSCRIPT_TAIL_ROWS, Math.min(TRANSCRIPT_RETAINED_ROWS, mounted)))
+      setHiddenRows(undefined)
+    })
   }
   /** Message navigation needs the full transcript mounted before walking or jumping. */
   const ensureAllRows = (continuation: () => void) => {
     if (firstJump()) clearMessageNavigation()
+    if (!restored()) setRestored(true)
     if (!ensureAllRowsPending && hidden() === 0 && visibleEnd() === rows.length) return continuation()
     if (ensureAllRowsPending) {
       ensureAllRowsPending.push(continuation)
@@ -639,8 +817,11 @@ export function Session(props: {
     }
     const pending = [continuation]
     ensureAllRowsPending = pending
-    setHiddenRows(0)
-    setVisibleRowsEnd(undefined)
+    batch(() => {
+      setHiddenRows(0)
+      setPrependPinned(false)
+      setVisibleRowsEnd(undefined)
+    })
     afterLayout(() => {
       if (ensureAllRowsPending === pending) ensureAllRowsPending = undefined
       pending.forEach((continuation) => continuation())
@@ -651,21 +832,31 @@ export function Session(props: {
   /**
    * A resize re-wraps and re-lays out every mounted row. Backfill and message navigation can leave the
    * whole transcript mounted, so a reader away from the bottom keeps only the rows around the viewport,
-   * the same window a restored scroll position mounts. At the bottom only the tail is mounted already.
+   * the same window a restored scroll position mounts. At the bottom the rows kept from the last scroll
+   * back down unmount, leaving the tail.
    */
   function windowTranscript() {
-    if (!scroll || scroll.isDestroyed || !isAwayFromBottom()) return
+    if (!scroll || scroll.isDestroyed) return
+    if (!isAwayFromBottom()) {
+      if (!renderer.getSelection()) setTailRows(TRANSCRIPT_TAIL_ROWS)
+      return
+    }
     if (revealingOlderRows || revealingNewerRows || ensureAllRowsPending || firstJump()) return
     // Find counts matches in every mounted part, and unmounting a selected row would drop the selection.
     if (findActivePattern() || renderer.getSelection()) return
     const offset = scroll.getChildren().findIndex((node) => node.height > 0 && node.y + node.height > scroll.viewport.y)
     if (offset === -1 || offset >= visibleRows().length) return
     const index = hidden() + offset
-    const start = Math.max(hidden(), rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
+    const start = Math.max(hidden(), rowsBefore(weight, index, TRANSCRIPT_BACKFILL_CHUNK))
     // Every entry is at least a line tall, so the rows below fill the viewport at any new height.
     const end = Math.min(
       visibleEnd(),
-      rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK + Math.max(renderer.height, scroll.viewport.height)),
+      rowsAfter(
+        weight,
+        rows.length,
+        index,
+        TRANSCRIPT_BACKFILL_CHUNK + Math.max(renderer.height, scroll.viewport.height),
+      ),
     )
     if (start === hidden() && end === visibleEnd()) return
     pinAbove()
@@ -695,7 +886,9 @@ export function Session(props: {
   }
   function updateAwayFromBottom() {
     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
-    if (isAwayFromBottom()) setHiddenRows((current) => current ?? hidden())
+    // Do not partially pin `hiddenRows` while a pre-sync anchor window is active: clearing `pendingRestoreWindow`
+    // without also setting `visibleRowsEnd` would immediately mount `[pending.start, rows.length)`.
+    if (isAwayFromBottom() && !pendingRestoreWindow()) setHiddenRows((current) => current ?? hidden())
     if (awayTimer) clearTimeout(awayTimer)
     awayTimer = setTimeout(() => {
       awayTimer = undefined
@@ -703,7 +896,7 @@ export function Session(props: {
       const away = preserveWindow || isAwayFromBottom()
       setAwayFromBottom(away)
       if (!away) {
-        if (!renderer.getSelection()) setHiddenRows(undefined)
+        if (!renderer.getSelection()) followEnd()
         scroll.stickyScroll = true
       }
       saveScrollAnchor()
@@ -711,7 +904,7 @@ export function Session(props: {
   }
   function saveScrollAnchor(unmounting = false) {
     // Initial layout must not overwrite the saved position before synchronization restores it.
-    if (!restored) return
+    if (!restored()) return
     const mounted = anchors.list()
     // Solid disposes child registrations before the route's cleanup. Keep the
     // last scroll-event anchor once those children have gone away.
@@ -748,9 +941,11 @@ export function Session(props: {
       setAwayFromBottom(false)
       return
     }
-    setHiddenRows(rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
-    const end = rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK)
-    setVisibleRowsEnd(end === rows.length ? undefined : end)
+    batch(() => {
+      setHiddenRows(rowsBefore(weight, index, TRANSCRIPT_RESTORE_RADIUS))
+      const end = rowsAfter(weight, rows.length, index, TRANSCRIPT_RESTORE_RADIUS)
+      setVisibleRowsEnd(end === rows.length ? undefined : end)
+    })
     scroll.stickyScroll = false
     const folds = (row: SessionRow) => row.type === "message" && compactionFolded(row.messageID)
     // Only the gap follows a folded summary's line, so a place further on was in the summary, and goes back to the line.
@@ -762,16 +957,23 @@ export function Session(props: {
         const boundary = anchors.get(anchor.target)
         if (!boundary) {
           sessionTabs.setScrollAnchor(sessionID, undefined)
+          batch(() => {
+            setHiddenRows(undefined)
+            setVisibleRowsEnd(undefined)
+            setPrependPinned(false)
+            setTailRows(TRANSCRIPT_TAIL_ROWS)
+            setAwayFromBottom(false)
+          })
           scroll.stickyScroll = true
           scroll.scrollTo(scroll.scrollHeight)
-          setAwayFromBottom(false)
+          afterLayout(() => scroll.scrollTo(scroll.scrollHeight))
           return
         }
         const contentY = scroll.scrollTop + boundary.node.y - scroll.viewport.y
         const target = contentY - offset
         const maximum = Math.max(0, scroll.scrollHeight - scroll.viewport.height)
         if (target > maximum && visibleEnd() < rows.length) {
-          const next = rowsAfter(weights(), visibleEnd(), TRANSCRIPT_BACKFILL_CHUNK)
+          const next = rowsAfter(weight, rows.length, visibleEnd(), TRANSCRIPT_BACKFILL_CHUNK)
           setVisibleRowsEnd(next === rows.length ? undefined : next)
           restore()
           return
@@ -790,6 +992,13 @@ export function Session(props: {
         }
         scroll.scrollTo(target)
         updateAwayFromBottom()
+        // First frame mounted only the immediate viewport radius; warm the rest of the backfill cushion in slices.
+        const restoredIndex = rows.findIndex((row) => containsAnchor(row, anchor.target))
+        if (restoredIndex === -1) return
+        const olderTarget = rowsBefore(weight, restoredIndex, TRANSCRIPT_BACKFILL_CHUNK)
+        const newerTarget = rowsAfter(weight, rows.length, restoredIndex, TRANSCRIPT_BACKFILL_CHUNK)
+        if (hidden() > olderTarget) mountOlder(olderTarget, 0, true)
+        if (visibleEnd() < newerTarget) mountNewer(newerTarget, 0, true)
       })
     restore()
   }
@@ -1232,8 +1441,11 @@ export function Session(props: {
     awayTimer = undefined
     setAwayFromBottom(false)
     sessionTabs.setScrollAnchor(currentSessionID(), undefined)
-    setHiddenRows(undefined)
-    setVisibleRowsEnd(undefined)
+    batch(() => {
+      setRestored(true)
+      followEnd()
+      setVisibleRowsEnd(undefined)
+    })
     setTimeout(() => {
       if (!scroll || scroll.isDestroyed) return
       scroll.stickyScroll = true
@@ -1243,6 +1455,7 @@ export function Session(props: {
 
   function moveTranscript(delta: number) {
     clearMessageNavigation()
+    claimPendingRestoreWindow()
     if (delta < 0 && revealOlderRows(delta)) {
       dialog.clear()
       return
@@ -1310,6 +1523,8 @@ export function Session(props: {
       run: () => {
         if (firstJump()) return
         clearMessageNavigation()
+        stopReveal()
+        setRestored(true)
         const request = new AbortController()
         const cancel = () => request.abort()
         setFirstJump(() => cancel)
@@ -1412,13 +1627,7 @@ export function Session(props: {
             beforePublish={() => {
               if (currentSessionID() !== id) return
               pinAbove()
-              if (hiddenRows() === undefined) return
-              const start = hidden()
-              const window = { oldest: messages()[0]?.id, first: rows[start], start, end: visibleRowsEnd() }
-              pendingWindow = window
-              queueMicrotask(() => {
-                if (pendingWindow === window) pendingWindow = undefined
-              })
+              keepMountedWindow()
             }}
           />
         ))
@@ -1889,7 +2098,7 @@ export function Session(props: {
         diffWrapMode,
         models,
         agents,
-        messageIndex: (messageID) => messageIndexes().get(messageID),
+        messageIndex: (messageID) => data.session.message.position(currentSessionID(), messageID),
         legacyTurns: legacy,
         config,
         mutatePending,
@@ -2100,19 +2309,25 @@ export function Session(props: {
                 scrollAcceleration={scrollAcceleration()}
                 onMouseScroll={(event) => {
                   if (firstJump()) clearMessageNavigation()
+                  claimPendingRestoreWindow()
                   if (event.scroll?.direction === "up" && revealOlderRows()) return
                   if (event.scroll?.direction === "down" && revealNewerRows()) return
                   updateAwayFromBottom()
                 }}
               >
                 <For each={visibleRows()}>
-                  {(row, index) => (
-                    <SessionRowView
-                      row={row}
-                      message={(messageID) => data.session.message.get(currentSessionID(), messageID)}
-                      boundaryID={boundaries()[index() + hidden()]}
-                    />
-                  )}
+                  {(row, index) => {
+                    const rowIndex = createMemo(() => index() + hidden())
+                    return (
+                      <SessionRowView
+                        row={row}
+                        message={(messageID) => data.session.message.get(currentSessionID(), messageID)}
+                        boundaryID={rowBoundaryID(rows, rowIndex(), (messageID) =>
+                          data.session.message.get(currentSessionID(), messageID),
+                        )}
+                      />
+                    )
+                  }}
                 </For>
                 <BackgroundToolHint messages={messages()} />
                 <Show when={session()?.revert?.messageID}>
@@ -2500,9 +2715,7 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
   const shortcut = Keymap.useShortcut("session.background")
   const running = createMemo(() => {
     if (!shortcut()) return
-    const current = props.messages.findLast(
-      (message): message is SessionMessageAssistant => message.type === "assistant" && !message.time.completed,
-    )
+    const current = runningStep(props.messages)
     const part = current?.content.find((part): part is SessionMessageAssistantTool => {
       if (part.type !== "tool" || part.state.status !== "running") return false
       const name = canonicalToolName(part.name)

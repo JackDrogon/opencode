@@ -4,7 +4,7 @@ export function createHistoryPrepend(input: {
   loadMore: (sessionID: string) => Promise<void>
   afterLayout: (continuation: () => void) => void
   active: (sessionID: string) => boolean
-  scrollBy: (amount: number) => void
+  scrollBy: (amount: number, handedOff: boolean) => void
 }) {
   let pending: { scrollBy: number; continuation?: () => void; after?: () => void } | undefined
 
@@ -29,7 +29,7 @@ export function createHistoryPrepend(input: {
             const after = pending.after
             pending = undefined
             if (!input.active(sessionID)) return
-            input.scrollBy(current.scrollBy)
+            input.scrollBy(current.scrollBy, Boolean(current.continuation || after))
             current.continuation?.()
             after?.()
           }),

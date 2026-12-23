@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
-import { createRoot, createSignal } from "solid-js"
+import { createMemo, createRoot, createSignal } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
@@ -56,6 +56,128 @@ test("uses the configured initial window and retains normal cursor page sizes", 
       { limit: "20", cursor: "older" },
     ])
     expect(setup.data.session.message.list("ses_refresh").map((message) => message.id)).toEqual(["msg_1", "msg_2"])
+  } finally {
+    setup.dispose()
+  }
+})
+
+const reactivePositionTest = "reactive message positions follow arrival and prepending but not later appends"
+
+test(reactivePositionTest, async () => {
+  // Bun's default Solid build does not track memo dependencies. Run only this test with the reactive build.
+  if (!process.env.OPENCODE_TEST_SOLID_BROWSER && import.meta.resolve("solid-js").endsWith("/dist/server.js")) {
+    const child = Bun.spawnSync(
+      [process.execPath, "--conditions=browser", "test", import.meta.path, "-t", reactivePositionTest],
+      { env: { ...process.env, OPENCODE_TEST_SOLID_BROWSER: "1" }, timeout: 4_000 },
+    )
+    if (child.exitCode !== 0) throw new Error(new TextDecoder().decode(child.stderr))
+    return
+  }
+
+  const sessionID = "ses_refresh"
+  const setup = transcript(notes(1, 21))
+  const message = setup.data.session.message
+  const enqueue = (inboxID: string, seq: number) =>
+    setup.emit({
+      id: `evt_position_${seq}`,
+      created: seq + 21,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: sessionID, seq, version: 1 },
+      data: { sessionID, inboxID, item: { type: "user", delivery: "steer", payload: { text: inboxID } } },
+    })
+
+  try {
+    await message.sync(sessionID)
+    let reads = 0
+    const probe = createRoot((dispose) => ({
+      dispose,
+      position: createMemo(() => {
+        reads++
+        return message.position(sessionID, "msg_target")
+      }),
+    }))
+    try {
+      const loaded = message.list(sessionID).length
+      expect(probe.position()).toBeUndefined()
+
+      enqueue("msg_target", 1)
+      expect(probe.position()).toBe(loaded)
+      expect(reads).toBe(2)
+
+      enqueue("msg_later", 2)
+      expect(probe.position()).toBe(loaded)
+      expect(reads).toBe(2)
+
+      await message.loadMore(sessionID)
+      expect(probe.position()).toBe(loaded + 1)
+      expect(reads).toBe(3)
+    } finally {
+      probe.dispose()
+    }
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("streaming edits leave the transcript revisions unchanged", async () => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_streaming"
+  const setup = transcript([
+    {
+      type: "assistant",
+      id: assistantMessageID,
+      agent: "build",
+      model: { providerID: "provider", id: "model" },
+      time: { created: 1 },
+      content: [
+        { type: "text", text: "Hel" },
+        { type: "reasoning", text: "Think" },
+        {
+          type: "tool",
+          id: "call_read",
+          name: "read",
+          time: { created: 1 },
+          state: { status: "streaming", input: "" },
+        },
+      ],
+    },
+  ])
+  const message = setup.data.session.message
+  const step = { sessionID, assistantMessageID }
+  const tool = { ...step, id: "call_read", executed: true }
+  try {
+    await message.sync(sessionID)
+    const versions = () => [message.revision(sessionID), message.synced(sessionID)]
+    const before = versions()
+    const events: OpenCodeEvent[] = [
+      { id: "evt_text", created: 2, type: "session.text.delta", data: { ...step, ordinal: 0, delta: "lo" } },
+      { id: "evt_reasoning", created: 3, type: "session.reasoning.delta", data: { ...step, ordinal: 0, delta: "ing" } },
+      {
+        id: "evt_tool_called",
+        created: 4,
+        type: "session.tool.called",
+        durable: { aggregateID: sessionID, seq: 1, version: 1 },
+        data: { ...tool, input: { path: "config.json" } },
+      },
+      {
+        id: "evt_tool_success",
+        created: 5,
+        type: "session.tool.success",
+        durable: { aggregateID: sessionID, seq: 2, version: 2 },
+        data: { ...tool, content: [{ type: "text", text: "Done" }] },
+      },
+    ]
+    for (const event of events) {
+      setup.emit(event)
+      expect({ event: event.type, versions: versions() }).toEqual({ event: event.type, versions: before })
+    }
+    expect(unwrap(message.get(sessionID, assistantMessageID))).toMatchObject({
+      content: [
+        { type: "text", text: "Hello" },
+        { type: "reasoning", text: "Thinking" },
+        { type: "tool", state: { status: "completed", content: [{ type: "text", text: "Done" }] } },
+      ],
+    })
   } finally {
     setup.dispose()
   }

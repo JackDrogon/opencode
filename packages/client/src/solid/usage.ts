@@ -11,12 +11,17 @@ export function lastAssistantWithUsage(messages: ReadonlyArray<SessionMessageInf
   if (boundary && boundaryIndex === -1) return undefined
   const end = boundaryIndex === -1 ? messages.length : boundaryIndex
 
-  const compactionIndex = messages.findLastIndex(
-    (message, index) => message.type === "compaction" && message.status === "completed" && index < end,
-  )
+  // Walk back from the end and stop at the first step with usage, or at a completed compaction, which no step before
+  // it outlives. A reactive caller then reads only the latest messages, not the whole history, each time one changes.
+  for (let index = end - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (message.type === "compaction" && message.status === "completed") return undefined
+    if (hasUsage(message)) return message
+  }
+}
 
-  return messages.findLast(
-    (message, index): message is SessionMessageAssistant & { tokens: NonNullable<SessionMessageAssistant["tokens"]> } =>
-      message.type === "assistant" && message.tokens !== undefined && index > compactionIndex && index < end,
-  )
+function hasUsage(
+  message: SessionMessageInfo,
+): message is SessionMessageAssistant & { tokens: NonNullable<SessionMessageAssistant["tokens"]> } {
+  return message.type === "assistant" && message.tokens !== undefined
 }

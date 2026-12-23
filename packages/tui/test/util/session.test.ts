@@ -1,6 +1,17 @@
-import type { JobInfo, SessionMessageInfo } from "@opencode/client"
+import type { JobInfo, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
 import { describe, expect, test } from "bun:test"
-import { beforeRevert, jobLabel, jobProgress, listedJobs, sessionFamily, ownedJobs, scriptLabel } from "../../src/util/session"
+import { createMemo, createRoot } from "solid-js"
+import { createStore, produce } from "solid-js/store"
+import {
+  beforeRevert,
+  jobLabel,
+  jobProgress,
+  listedJobs,
+  runningStep,
+  sessionFamily,
+  ownedJobs,
+  scriptLabel,
+} from "../../src/util/session"
 
 describe("util.session", () => {
   test("flattens nested subagents from any session in the family", () => {
@@ -182,4 +193,72 @@ test("beforeRevert keeps the messages older than the boundary, loaded or not", (
 test("beforeRevert cuts at a queued prompt's delivery position, not its ID", () => {
   const messages = [{ id: "msg_c" }, { id: "msg_b" }, { id: "msg_a" }]
   expect(beforeRevert(messages, "msg_b")).toEqual([{ id: "msg_c" }])
+})
+
+const step = (id: string, completed?: number): SessionMessageAssistant => ({
+  type: "assistant",
+  id,
+  agent: "build",
+  model: { id: "model", providerID: "provider" },
+  content: [],
+  time: completed === undefined ? { created: 1 } : { created: 1, completed },
+})
+const prompt = (id: string): SessionMessageInfo => ({ type: "user", id, text: id, time: { created: 1 } })
+
+test("runningStep finds the latest step that has not completed", () => {
+  const reference = (messages: SessionMessageInfo[]) =>
+    messages.findLast(
+      (message): message is SessionMessageAssistant => message.type === "assistant" && !message.time.completed,
+    )
+  const cases: SessionMessageInfo[][] = [
+    [],
+    [prompt("u")],
+    [prompt("u"), step("a", 2)],
+    [prompt("u"), step("a"), prompt("steer")],
+    // A step left running by a crash stays the match while every later step has completed.
+    [step("stale"), prompt("u"), step("a", 2), prompt("u2")],
+    [step("stale"), step("a")],
+  ]
+  for (const messages of cases) expect(runningStep(messages)).toBe(reference(messages))
+})
+
+test("runningStep follows new and reopened steps without subscribing to the completed history", () => {
+  createRoot((dispose) => {
+    try {
+      const [messages, setMessages] = createStore<SessionMessageInfo[]>([
+        prompt("old"),
+        step("old-step", 2),
+        prompt("u"),
+        step("a", 3),
+      ])
+      let runs = 0
+      const running = createMemo(() => {
+        runs++
+        return runningStep(messages)?.id
+      })
+      expect(running()).toBeUndefined()
+
+      const complete = (index: number, completed: number | undefined) =>
+        setMessages(
+          index,
+          produce((message) => {
+            if (message.type === "assistant") message.time.completed = completed
+          }),
+        )
+      // A completed step from earlier history changes nothing the answer depends on.
+      complete(1, 5)
+      expect(running()).toBeUndefined()
+      expect(runs).toBe(1)
+
+      setMessages(messages.length, step("b"))
+      expect(running()).toBe("b")
+      complete(4, 6)
+      expect(running()).toBeUndefined()
+      // A retry starts the same step again.
+      complete(4, undefined)
+      expect(running()).toBe("b")
+    } finally {
+      dispose()
+    }
+  })
 })

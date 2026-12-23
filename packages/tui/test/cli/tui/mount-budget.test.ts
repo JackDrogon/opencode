@@ -32,14 +32,27 @@ test("with every group collapsed each row costs one, matching the former row-cou
   ]
   const weights = rows.map((row) => rowWeight(row, collapsed))
   expect(weights).toEqual([1, 1, 1, 1, 1])
+  const one = () => 1
   for (const length of [0, 1, 39, 40, 41, 150]) {
-    const ones = Array.from({ length }, () => 1)
-    expect(rowsBefore(ones, length, 40)).toBe(Math.max(0, length - 40))
+    expect(rowsBefore(one, length, 40)).toBe(Math.max(0, length - 40))
     for (const index of [0, Math.floor(length / 2), length]) {
-      expect(rowsBefore(ones, index, 60)).toBe(Math.max(0, index - 60))
-      expect(rowsAfter(ones, index, 60)).toBe(Math.min(length, index + 60))
+      expect(rowsBefore(one, index, 60)).toBe(Math.max(0, index - 60))
+      expect(rowsAfter(one, length, index, 60)).toBe(Math.min(length, index + 60))
     }
   }
+})
+
+test("a budget weighs only the rows it spends on, however long the transcript", () => {
+  const weighed: number[] = []
+  const weight = (index: number) => {
+    weighed.push(index)
+    return 1
+  }
+  expect(rowsBefore(weight, 10_000, 40)).toBe(9_960)
+  expect(weighed).toEqual(Array.from({ length: 40 }, (_, offset) => 9_999 - offset))
+  weighed.length = 0
+  expect(rowsAfter(weight, 10_000, 5_000, 60)).toBe(5_060)
+  expect(weighed).toEqual(Array.from({ length: 60 }, (_, offset) => 5_000 + offset))
 })
 
 test("an expanded group costs its header plus rendered children", () => {
@@ -69,6 +82,7 @@ test("an ungrouped kind renders every leaf", () => {
 test("a heavy tail group leaves fewer older rows mounted", () => {
   const weights = [...Array.from({ length: 100 }, () => 1), 201, 1, 1]
   // The expanded group alone exceeds the tail budget.
-  expect(rowsBefore(weights, weights.length, 40)).toBe(100)
-  expect(rowsAfter(weights, 90, 60)).toBe(101)
+  const weight = (index: number) => weights[index]
+  expect(rowsBefore(weight, weights.length, 40)).toBe(100)
+  expect(rowsAfter(weight, weights.length, 90, 60)).toBe(101)
 })
