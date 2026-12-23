@@ -1378,10 +1378,10 @@ export function Session(props: {
       setFindShown(reconcile({}))
     })
   }
-  // Find lives in the prompt's place, so a permission, form or composer that replaces the prompt closes it.
+  // Find lives in the prompt's place, so a permission, form or composer that replaces or hides the prompt closes it.
   createEffect(
-    on(prompt, (ref) => {
-      if (!ref && findOpen()) closeFind()
+    on([prompt, composerVisible], ([ref, open]) => {
+      if ((!ref || open) && findOpen()) closeFind()
     }),
   )
 
@@ -1653,7 +1653,7 @@ export function Session(props: {
       title: "Find in session",
       id: "session.find",
       group: "Session",
-      enabled: () => findEnabled() && !!prompt(),
+      enabled: () => findEnabled() && !!prompt() && !composerVisible(),
       slash: { name: "find" },
       run: () => {
         dialog.clear()
@@ -2385,7 +2385,17 @@ export function Session(props: {
                 visibleTerminalID={props.visibleTerminalID}
               />
               <Switch>
-                <Match when={composerVisible()}>{null}</Match>
+                {/* Keep Composer exclusive over child sessions, FormPrompt, and SessionLocationMissing while leaving normal parent Prompt mounted. */}
+                <Match
+                  when={
+                    composerVisible() &&
+                    (!!session()?.parentID ||
+                      forms().length > 0 ||
+                      (session() && currentLocation.error?.location.directory === session()!.location.directory))
+                  }
+                >
+                  {null}
+                </Match>
                 <Match when={promptedPermissions().length > 0}>
                   <Show when={promptedPermission()?.id} keyed>
                     {(_) => {
@@ -2426,7 +2436,7 @@ export function Session(props: {
                   />
                 </Match>
                 <Match when={!disabled()}>
-                  <Show when={findOpen()}>
+                  <Show when={findOpen() && !composerVisible()}>
                     <FindBar
                       query={findQuery()}
                       index={findIndex()}
@@ -2437,9 +2447,9 @@ export function Session(props: {
                       onClose={closeFind}
                     />
                   </Show>
-                  {/* Hidden rather than unmounted, so the draft, cursor and undo history survive Find. */}
+                  {/* Hidden rather than unmounted, so the draft, cursor, undo history and keymap layers survive Find and Composer. */}
                   <Prompt
-                    visible={!findOpen()}
+                    visible={!findOpen() && !composerVisible()}
                     ref={bind}
                     muted={props.promptMuted}
                     onSubmit={() => {

@@ -715,9 +715,9 @@ export function Prompt(props: PromptProps) {
         palette: undefined,
         enabled: () => status() === "running",
         run: () => {
-          if (auto()?.visible) return
-          if (!input.focused) return
-          if (!props.sessionID) return
+          // Reject instead of returning undefined so session-level session.background handles it
+          // when Prompt is hidden or unfocused (e.g. Composer is open or user clicks the transcript hint).
+          if (props.visible === false || auto()?.visible || !input.focused || !props.sessionID) return false
 
           void client.api.session.background({
             sessionID: props.sessionID,
@@ -924,6 +924,7 @@ export function Prompt(props: PromptProps) {
   })
 
   createEffect(() => {
+    if (props.visible === false) auto()?.hide()
     if (!input || input.isDestroyed) return
     if (props.visible === false || disabled() || dialog.stack.length > 0 || media.viewer() !== undefined) {
       if (input.focused) input.blur()
@@ -2099,7 +2100,7 @@ export function Prompt(props: PromptProps) {
                 giveUpWaitingUp()
                 const value = input.plainText
                 setStore("prompt", "text", value)
-                auto()?.onInput(value)
+                if (props.visible !== false) auto()?.onInput(value)
                 syncExtmarksWithPromptParts()
                 setCursorVersion((value) => value + 1)
               }}

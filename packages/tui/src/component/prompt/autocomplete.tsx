@@ -54,6 +54,7 @@ import {
 
 export type AutocompleteRef = {
   onInput: (value: string) => void
+  hide: () => void
   visible: false | "reference" | "command" | "directory"
   completeQueueableCommand: () => boolean
 }
@@ -924,6 +925,9 @@ export function Autocomplete(props: {
     props.ref({
       get visible() {
         return store.visible
+      },
+      hide() {
+        hide()
       },
       completeQueueableCommand() {
         if (store.visible !== "command" || !options()[store.selected]?.queueable) return false

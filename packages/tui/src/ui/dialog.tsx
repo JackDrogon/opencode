@@ -436,18 +436,20 @@ function init() {
   function refocus() {
     setTimeout(() => {
       if (store.stack.length > 0) return
-      if (!focus) return
-      if (focus.isDestroyed) return
+      const target = focus
+      focus = null
+      if (!target) return
+      if (target.isDestroyed) return
       function find(item: Renderable) {
         for (const child of item.getChildren()) {
-          if (child === focus) return true
+          if (child === target) return true
           if (find(child)) return true
         }
         return false
       }
       const found = find(renderer.root)
       if (!found) return
-      focus.focus()
+      target.focus()
     }, 1)
   }
 
@@ -496,6 +498,7 @@ function init() {
 
   return {
     clear() {
+      if (store.stack.length === 0) return
       for (const item of store.stack) {
         if (item.onClose) item.onClose()
       }
