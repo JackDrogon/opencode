@@ -185,11 +185,12 @@ fn the_live_line_and_the_pill_never_count_the_work_together() {
     h.dispatch("session.line.up");
     assert!(h.app.text().contains("Running command · 1 shell") && counted(&h) == 1, "{}", h.app.text());
     h.dispatch("session.page.up");
-    h.wait_for("1 shell");
-    assert!(!h.app.text().contains("Running command") && counted(&h) == 1, "{}", h.app.text());
+    h.wait_for("❯1");
+    assert!(!h.app.text().contains("Running command") && counted(&h) == 0, "{}", h.app.text());
     h.dispatch("session.last");
     h.wait_for("Running command · 1 shell");
     assert_eq!(counted(&h), 1, "{}", h.app.text());
+    assert!(!h.app.text().contains("❯1"), "{}", h.app.text());
 }
 
 /// Work that began while another verbosity showed is on Quiet's live line as soon as Quiet comes back.
@@ -254,18 +255,19 @@ fn the_pill_or_the_line_counts_the_work_as_the_views_height_changes() {
     h.app.advance(Duration::from_millis(1));
     h.app.advance(Duration::from_millis(400));
     h.wait_for("Running command · 1 shell");
-    let once = |h: &support::Harness| h.app.text().matches("1 shell").count() == 1;
+    let has_line = |h: &support::Harness| h.app.text().contains("Running command · 1 shell");
+    let has_pill = |h: &support::Harness| h.app.text().contains("❯1");
     for _ in 0..3 {
         h.app.type_text("line");
         h.app.press("ctrl+j");
     }
-    h.wait("the line alone", || h.app.text().contains("Running command · 1 shell") && once(&h));
+    h.wait("the line alone", || has_line(&h) && !has_pill(&h));
     for _ in 0..3 {
         h.dispatch("session.line.up");
     }
-    h.wait("the pill alone", || !h.app.text().contains("Running command") && once(&h));
+    h.wait("the pill alone", || !h.app.text().contains("Running command") && !has_line(&h) && has_pill(&h));
     h.dispatch("prompt.clear");
-    h.wait("the line or the pill", || once(&h));
+    h.wait("the line or the pill", || has_line(&h) ^ has_pill(&h));
 }
 
 /// A finished reply in Quiet ends in no footer of its own, an interrupted one in its `Interrupted` row; `<leader>d`

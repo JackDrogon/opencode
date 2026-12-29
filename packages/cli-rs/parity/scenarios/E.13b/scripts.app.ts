@@ -55,7 +55,7 @@ export default defineApp({
     { method: "POST", path: "/api/experimental/job/:id/cancel", status: 204 },
   ],
   steps: [
-    { checkpoint: "session", until: "2 scripts · 1 subagent", deviation: [{ file: "X04-subagents-view", cells: 29 }] },
+    { checkpoint: "session", until: "◇1 ✦2", deviation: [{ file: "X04-subagents-view", cells: 29 }] },
     { keys: ["down"] },
     { checkpoint: "opened", until: "interrupt", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["right", "right"] },

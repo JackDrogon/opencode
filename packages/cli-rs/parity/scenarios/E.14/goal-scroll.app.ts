@@ -22,8 +22,8 @@ export default defineApp({
     },
   ],
   steps: [
-    { checkpoint: "status", until: "◎ goal paused" },
-    { click: [68, 22] },
+    { checkpoint: "status", until: "◎ P" },
+    { click: [78, 22] },
     { checkpoint: "dialog", until: "Step 1:" },
     { keys: ["down"] },
     { checkpoint: "down", until: "Step 11:" },

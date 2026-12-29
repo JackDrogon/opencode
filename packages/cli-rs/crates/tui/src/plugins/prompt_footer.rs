@@ -353,9 +353,7 @@ fn view(model: &Model, session: &str) -> Node {
             .layout(Layout::default().shrink(false));
         return root(false, vec![hint]);
     }
-    // One pill for the most pressing live work, which opens the session popup on its tab:
-    // subagents (`⠋ 3 agents`, every one working below), else background jobs (scripts, images, videos, or `jobs` when
-    // mixed), else shells. The popup's tabs count the rest.
+    // Compact Unicode badge for live work (`⠋ ◇2 ❯1 ✦1`), opening the session popup on the most pressing tab.
     // In Quiet the live line above the prompt counts them instead, while the reader has it in view.
     let pill = (!model.hidden)
         .then(|| {
@@ -366,7 +364,7 @@ fn view(model: &Model, session: &str) -> Node {
                 images: model.images,
                 videos: model.videos,
             }
-            .pill()
+            .footer_badge()
         })
         .flatten();
     // Two spaces part the items, as the row's own gap does.
@@ -989,6 +987,22 @@ mod tests {
         for ((sub, scr, img, vid, sh), want) in cases {
             let busy = Busy { agents: sub, scripts: scr, shells: sh, images: img, videos: vid };
             assert_eq!(busy.pill(), want.map(|(l, t)| (l.to_owned(), t)));
+        }
+    }
+
+    #[test]
+    fn footer_badge_formats_compact_unicode_counts() {
+        let cases = [
+            ((0, 0, 0, 0, 0), None),
+            ((0, 0, 0, 0, 1), Some(("❯1", "shell"))),
+            ((0, 1, 0, 0, 2), Some(("❯2 ✦1", "jobs"))),
+            ((0, 1, 1, 2, 0), Some(("✦4", "jobs"))),
+            ((2, 0, 0, 0, 1), Some(("◇2 ❯1", "subagents"))),
+            ((2, 1, 1, 1, 1), Some(("◇2 ❯1 ✦3", "subagents"))),
+        ];
+        for ((sub, scr, img, vid, sh), want) in cases {
+            let busy = Busy { agents: sub, scripts: scr, shells: sh, images: img, videos: vid };
+            assert_eq!(busy.footer_badge(), want.map(|(l, t)| (l.to_owned(), t)));
         }
     }
 }

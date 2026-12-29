@@ -22,7 +22,7 @@
  ],
  "steps": [
   {"checkpoint":"session","until":"Run it","fixture":"E.13b/shell-cut/session"},
-  {"click":[73,28]},
+  {"click":[79,28]},
   {"checkpoint":"shell","until":"render-frames","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/shell-cut/shell"},
   {"keys":["enter"]},
   {"checkpoint":"output","until":"Earlier output omitted","deviation":[{"file":"X04-subagents-view","cells":96}],"fixture":"E.13b/shell-cut/output"},

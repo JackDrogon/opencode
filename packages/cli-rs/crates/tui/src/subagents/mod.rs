@@ -267,6 +267,32 @@ impl Busy {
             _ => None,
         }
     }
+
+    /// Compact Unicode badge for the prompt footer (`◇2 ❯1 ✦1`), paired with the popup tab it opens.
+    pub fn footer_badge(self) -> Option<(String, &'static str)> {
+        let jobs = self.scripts.saturating_add(self.images).saturating_add(self.videos);
+        let mut parts = Vec::new();
+        if self.agents > 0 {
+            parts.push(format!("◇{}", self.agents));
+        }
+        if self.shells > 0 {
+            parts.push(format!("❯{}", self.shells));
+        }
+        if jobs > 0 {
+            parts.push(format!("✦{jobs}"));
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let tab = if self.agents > 0 {
+            "subagents"
+        } else if jobs > 0 {
+            "jobs"
+        } else {
+            "shell"
+        };
+        Some((parts.join(" "), tab))
+    }
 }
 
 /// `id` and every known session below it (the viewed session first).

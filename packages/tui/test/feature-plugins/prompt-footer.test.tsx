@@ -53,7 +53,7 @@ test("prompt footer separates simultaneous subagent, shell, and usage status", a
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 subagent · 1 shell · $1.00")
+    expect(app.captureCharFrame()).toContain("ctrl+j ◇1 ❯1 · $1.00")
     expect(app.captureCharFrame()).toContain("ctrl+p commands")
 
     await app.mockMouse.moveTo(2, 0)
@@ -62,8 +62,8 @@ test("prompt footer separates simultaneous subagent, shell, and usage status", a
     expect((live as TextRenderable).fg.toInts()).toEqual(color.toInts())
 
     await app.mockMouse.click(2, 0)
-    await app.mockMouse.click(9, 0)
-    await app.mockMouse.click(23, 0)
+    await app.mockMouse.click(8, 0)
+    await app.mockMouse.click(11, 0)
     expect(dispatched).toEqual([
       ["session.child.first", "subagents"],
       ["session.child.first", "subagents"],
@@ -72,9 +72,9 @@ test("prompt footer separates simultaneous subagent, shell, and usage status", a
 
     setActiveSubagent(false)
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 shell · $1.00")
+    expect(app.captureCharFrame()).toContain("ctrl+j ❯1 · $1.00")
     await app.mockMouse.click(2, 0)
-    await app.mockMouse.click(9, 0)
+    await app.mockMouse.click(8, 0)
     expect(dispatched.slice(-2)).toEqual([
       ["session.child.first", "shell"],
       ["session.child.first", "shell"],
@@ -215,6 +215,7 @@ test("prompt footer can hide shortcut hints", async () => {
 test("prompt footer shows the session's goal without its objective and opens it on click", async () => {
   const muted = RGBA.fromInts(100, 100, 100)
   const warning = RGBA.fromInts(200, 200, 0)
+  const success = RGBA.fromInts(0, 200, 0)
   const goal = {
     id: "goal",
     objective: "Make the test suite pass",
@@ -233,7 +234,7 @@ test("prompt footer shows the session's goal without its objective and opens it 
       text: {
         base: RGBA.fromInts(200, 200, 200),
         muted,
-        feedback: { warning: { base: warning }, success: { base: muted } },
+        feedback: { warning: { base: warning }, success: { base: success } },
       },
     },
     keymap: { shortcuts: () => [] },
@@ -268,13 +269,14 @@ test("prompt footer shows the session's goal without its objective and opens it 
     await fetched
     await app.renderOnce()
     const frame = app.captureCharFrame()
-    expect(frame).toContain("◎ goal")
+    expect(frame).toContain("◎")
+    expect(frame).not.toContain("◎ goal")
     // The objective and any round count live in the dialog, not the footer.
     expect(frame).not.toContain("Make the test suite pass")
     expect(frame).not.toMatch(/\d+\/\d+/)
-    expect(findText(app.renderer.root, "◎ goal")?.fg.toInts()).toEqual(muted.toInts())
+    expect(findText(app.renderer.root, "◎")?.fg.toInts()).toEqual(muted.toInts())
 
-    await app.mockMouse.click(2, 0)
+    await app.mockMouse.click(0, 0)
     expect(dialogs).toHaveLength(1)
     await app.mockMouse.moveTo(70, 1)
 
@@ -284,12 +286,17 @@ test("prompt footer shows the session's goal without its objective and opens it 
     change("session", { ...goal, status: "paused", reason: "Stopped by the user" })
     change("other", null)
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("◎ goal paused")
-    expect(findText(app.renderer.root, "◎ goal paused")?.fg.toInts()).toEqual(warning.toInts())
+    expect(app.captureCharFrame()).toContain("◎ P")
+    expect(findText(app.renderer.root, "◎ P")?.fg.toInts()).toEqual(warning.toInts())
+
+    change("session", { ...goal, status: "complete", reason: "Done" })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("◎ ✓")
+    expect(findText(app.renderer.root, "◎ ✓")?.fg.toInts()).toEqual(success.toInts())
 
     change("session", null)
     await app.renderOnce()
-    expect(app.captureCharFrame()).not.toContain("goal")
+    expect(app.captureCharFrame()).not.toContain("◎")
   } finally {
     app.renderer.destroy()
   }
@@ -345,7 +352,7 @@ test("prompt footer counts scripts, subagents with jobs, and shells and opens th
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 script · 2 subagents · 2 shells")
+    expect(app.captureCharFrame()).toContain("ctrl+j ◇2 ❯2 ✦1")
     await app.mockMouse.click(2, 0)
     expect(dispatched).toEqual([["session.child.first", "subagents"]])
   } finally {
@@ -392,13 +399,12 @@ test("prompt footer counts running image and video jobs", async () => {
 
   try {
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 script · 1 image · 2 videos")
+    expect(app.captureCharFrame()).toContain("ctrl+j ✦4")
 
     setJobs([script])
     await app.renderOnce()
-    expect(app.captureCharFrame()).toContain("ctrl+j 1 script")
-    expect(app.captureCharFrame()).not.toContain("image")
-    expect(app.captureCharFrame()).not.toContain("video")
+    expect(app.captureCharFrame()).toContain("ctrl+j ✦1")
+    expect(app.captureCharFrame()).not.toContain("✦4")
   } finally {
     app.renderer.destroy()
   }
@@ -417,22 +423,24 @@ test("prompt footer shows warm cache hit % and subagent cost breakdown", async (
       session: {
         family: () => ["session"],
         status: () => "idle",
-        get: () => ({ id: "session", location: { directory: "/workspace" }, cost: 1.0 }),
-        cost: () => 1.45,
+        get: () => ({ id: "session", location: { directory: "/workspace" }, cost: 819.13 }),
+        cost: () => 1183.11,
         message: {
           list: () => [
             {
               id: "m1",
               type: "assistant",
               model: { providerID: "opencode", id: "deepseek-v4.1-flash" },
-              tokens: { input: 500, output: 100, reasoning: 0, cache: { read: 99_500, write: 0 } },
+              tokens: { input: 2_500, output: 100, reasoning: 0, cache: { read: 420_900, write: 0 } },
             },
           ],
         },
       },
       job: { list: () => [] },
       shell: { list: () => [] },
-      location: { model: { list: () => [] } },
+      location: {
+        model: { list: () => [{ providerID: "opencode", id: "deepseek-v4.1-flash", limit: { context: 1_058_750 } }] },
+      },
     },
   } as unknown as Context
 
@@ -443,11 +451,24 @@ test("prompt footer shows warm cache hit % and subagent cost breakdown", async (
   try {
     await app.renderOnce()
     const frame = app.captureCharFrame()
-    expect(frame).toContain("$1.45")
-    expect(frame).toContain("99.5% cache")
-    expect(frame).toContain("$0.45 sub")
-    expect(frame).not.toContain("+$0.45 sub")
+    expect(frame).toContain("423.5K (40%) · 99.4% · $1,183.11 (363.98)")
+    expect(frame).not.toContain("cache")
+    expect(frame).not.toContain("sub")
   } finally {
     app.renderer.destroy()
+  }
+
+  // Narrower terminals shed the subagent breakdown before cache %.
+  const narrow = await testRender(
+    () => <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />,
+    { width: 68, height: 2 },
+  )
+  try {
+    await narrow.renderOnce()
+    const frame = narrow.captureCharFrame()
+    expect(frame).toContain("423.5K (40%) · 99.4% · $1,183.11")
+    expect(frame).not.toContain("(363.98)")
+  } finally {
+    narrow.renderer.destroy()
   }
 })

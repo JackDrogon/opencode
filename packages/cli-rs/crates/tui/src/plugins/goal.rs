@@ -225,16 +225,16 @@ fn color(goal: &Goal) -> &'static str {
     }
 }
 
-fn label(goal: &Goal) -> &'static str {
+fn badge(goal: &Goal) -> &'static str {
     match goal.status {
-        Status::Paused => "goal paused",
-        Status::Complete => "goal met",
-        Status::Active => "goal",
+        Status::Paused => "◎ P",
+        Status::Complete => "◎ ✓",
+        Status::Active => "◎",
     }
 }
 
 pub fn status(session: &str, goal: &Goal) -> abi::v2::Node {
-    abi::v2::Node::text([Span::new(format!("◎ {}", label(goal)))])
+    abi::v2::Node::text([Span::new(badge(goal))])
         .fg(color(goal))
         .hover_fg("text.base")
         .wrap(Wrap::None)

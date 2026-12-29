@@ -30,8 +30,8 @@ export default defineApp({
     { path: "/api/shell", json: { location, data: [shell] } },
   ],
   steps: [
-    { checkpoint: "session", until: "1 shell" },
-    { click: [73, 28] },
+    { checkpoint: "session", until: "❯1" },
+    { click: [79, 28] },
     { checkpoint: "shell", until: "bun run build", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { click: [8, 19] },
     { checkpoint: "subagents", until: "show inactive", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },

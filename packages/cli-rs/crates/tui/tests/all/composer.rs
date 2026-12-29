@@ -473,7 +473,7 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
     support::assert_restyles_in_place(
         mount,
         |_| {},
-        |screen| screen.contains("1 queued") && screen.contains("1 agent"),
+        |screen| screen.contains("1 queued") && screen.contains("◇1"),
     );
     support::assert_restyles_in_place(
         mount,
@@ -491,11 +491,11 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
             assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"] == "pty_1"));
             support::wait_for(&harness.app, TERMINAL_TEXT);
         },
-        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal") && screen.contains("1 agent"),
+        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal") && screen.contains("◇1"),
     );
 }
 
-/// The footer shows one pill for the most pressing work, without a key: with no subagent working, the shell's. A
+/// The footer shows a compact Unicode badge for live work, without a key: with no subagent working, the shell's. A
 /// click on it opens the popup on its tab.
 #[test]
 fn the_footer_pill_opens_the_popup_on_its_tab() {
@@ -503,24 +503,23 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
     routes.extend(self::routes());
     let harness = mount_routes(None, routes);
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("❯1")), "{}", harness.app.text());
     let text = harness.app.text();
-    let pill = text.lines().find(|line| line.contains("1 shell")).unwrap();
-    assert!(!pill.contains("agent") && !pill.contains('↓'), "{pill}");
-    let (x, y) = harness.at("1 shell").unwrap();
+    let pill = text.lines().find(|line| line.contains("❯1")).unwrap();
+    assert!(!pill.contains('◇') && !pill.contains('↓'), "{pill}");
+    let (x, y) = harness.at("❯1").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
     assert!(harness.app.text().contains("ctrl+d kill"), "{}", harness.app.text());
 }
 
-/// With subagents and a shell working, the pill counts the subagents, and `↓` opens the popup on them; `→`/`←` and
+/// With subagents and a shell working, the pill counts both, and `↓` opens the popup on subagents; `→`/`←` and
 /// `Tab`/`Shift+Tab` switch tabs, wrapping around.
 #[test]
 fn down_opens_the_subagents_and_the_arrows_and_tab_switch_tabs() {
     let harness = mount_family();
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 agents")), "{}", harness.app.text());
-    assert!(!harness.app.text().contains("1 shell"));
+    assert!(harness.wait(|harness| harness.app.text().contains("◇3 ❯1")), "{}", harness.app.text());
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
     assert!(!harness.app.text().contains("make watch"));
@@ -723,24 +722,24 @@ fn a_subagent_stays_active_across_execution_end_until_its_job_settles() {
         assert!(harness.wait(|harness| harness.tui.data.read(|state| state.status(&id) == SessionStatus::Idle)));
     };
     let reads = listed(0);
-    count("2 agents");
+    count("◇2");
     harness.emit("session.execution.succeeded", "ses_c");
     idle("ses_c");
     harness.settle();
-    assert!(harness.app.text().contains("2 agents"), "{}", harness.app.text());
+    assert!(harness.app.text().contains("◇2"), "{}", harness.app.text());
     emit_job(&harness, "evt_job_done_1", job("ses_c", "completed"));
-    count("1 agent");
+    count("◇1");
     // Resumed, the child runs a new job under the same ID, which the reconnect lists.
     harness.emit("session.execution.started", "ses_c");
     harness.memory.emit(&json!({ "id": "evt_again", "type": "server.connected", "data": {} }));
     listed(reads);
-    count("2 agents");
+    count("◇2");
     harness.emit("session.execution.succeeded", "ses_c");
     idle("ses_c");
     harness.settle();
-    assert!(harness.app.text().contains("2 agents"), "{}", harness.app.text());
+    assert!(harness.app.text().contains("◇2"), "{}", harness.app.text());
     emit_job(&harness, "evt_job_done_2", job("ses_c", "completed"));
-    count("1 agent");
+    count("◇1");
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
 }
@@ -894,7 +893,7 @@ fn quiet_counts_the_work_as_the_popup_and_the_pill_matches() {
         "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
         "data": { "info": exited },
     }));
-    assert!(harness.wait(|harness| harness.app.text().contains("1 agent")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("◇1 ❯1")), "{}", harness.app.text());
     let id = opencode_api::generated::SessionID("ses_a".into());
     let busy = |harness: &Harness| harness.tui.data.read(|state| opencode_tui::subagents::Busy::read(state, &id));
     let expected = opencode_tui::subagents::Busy { agents: 1, scripts: 0, shells: 1, images: 0, videos: 0 };
@@ -968,10 +967,9 @@ fn emit_job(harness: &Harness, id: &str, info: Value) {
 fn jobs_tab_lists_mixed_rows_and_updates_progress() {
     let (harness, [_, mut video, _]) = mount_mixed_jobs(Vec::new());
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
-    assert!(!harness.app.text().contains("1 shell"));
+    assert!(harness.wait(|harness| harness.app.text().contains("❯1 ✦3")), "{}", harness.app.text());
 
-    let (x, y) = harness.at("3 jobs").unwrap();
+    let (x, y) = harness.at("✦3").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
     let text = harness.app.text();
@@ -991,8 +989,8 @@ fn jobs_tab_lists_mixed_rows_and_updates_progress() {
 fn ctrl_d_cancels_a_media_job_on_first_press() {
     let (harness, _) =
         mount_mixed_jobs(vec![MemoryRoute::body("POST", "/api/experimental/job/video_1/cancel", 204, None, "")]);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
-    let (x, y) = harness.at("3 jobs").unwrap();
+    assert!(harness.wait(|harness| harness.app.text().contains("✦3")), "{}", harness.app.text());
+    let (x, y) = harness.at("✦3").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
 
@@ -1004,8 +1002,8 @@ fn ctrl_d_cancels_a_media_job_on_first_press() {
 #[test]
 fn jobs_tab_renames_back_to_scripts_when_media_jobs_finish() {
     let (harness, [_, mut video, mut image]) = mount_mixed_jobs(Vec::new());
-    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
-    let (x, y) = harness.at("3 jobs").unwrap();
+    assert!(harness.wait(|harness| harness.app.text().contains("✦3")), "{}", harness.app.text());
+    let (x, y) = harness.at("✦3").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
 
@@ -1066,7 +1064,7 @@ fn jobs_tab_filters_to_own_running_jobs_and_truncates_long_media_rows() {
     ];
     routes.extend(self::routes());
     let harness = mount_routes(None, routes);
-    assert!(harness.wait(|harness| harness.app.text().contains("1 agent")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("◇1 ✦2")), "{}", harness.app.text());
 
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.app.text().contains("Jobs")), "{}", harness.app.text());
@@ -1178,7 +1176,7 @@ fn inline_script_nests_agents_folds_and_filters() {
         marked("ses_2", "ses_a", "Beta (@explore subagent)", 3, "agent", "cm_1", false),
     ];
     let h = mount_scripts(Some(&sessions), &["ses_1", "ses_2"], &[codemode_job("cm_1", "ses_a", "Batch")], vec![]);
-    wait_screen(&h, |t| t.contains("2 agents"));
+    wait_screen(&h, |t| t.contains("◇2 ✦1"));
     let root = opencode_api::generated::SessionID("ses_a".into());
     assert_eq!(h.tui.data.read(|s| opencode_tui::subagents::Family::read(s, &root).agents_below(s, "ses_a")), 2);
 
@@ -1202,7 +1200,7 @@ fn inline_script_nests_agents_folds_and_filters() {
 fn solo_running_script_opens_active_and_views_from_scripts_tab() {
     let msgs = MemoryRoute::json("GET", "/api/session/ses_a/message", 200, &execute_messages("cm_1", "return 42"));
     let h = mount_scripts(None, &[], &[codemode_job("cm_1", "ses_a", "Solo")], vec![msgs]);
-    wait_screen(&h, |t| t.contains("1 script"));
+    wait_screen(&h, |t| t.contains("✦1"));
 
     h.app.press("down");
     assert!(!wait_screen(&h, |t| t.contains("Script  return 42")).contains("Scan"));
@@ -1231,7 +1229,7 @@ fn script_enter_lazy_loads_and_ctrl_d_arms_with_agents_below() {
         MemoryRoute::body("POST", "/api/experimental/job/cm_solo/cancel", 204, None, ""),
     ];
     let h = mount_scripts(Some(&sessions), &["ses_c", "ses_g"], &jobs, extra);
-    wait_screen(&h, |t| t.contains("2 agents"));
+    wait_screen(&h, |t| t.contains("◇2 ✦1"));
 
     h.app.press("down");
     wait_screen(&h, |t| t.contains("Script  ChildRun") && t.contains("Script  SoloRun"));

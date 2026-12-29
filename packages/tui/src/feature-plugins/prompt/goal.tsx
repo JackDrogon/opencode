@@ -57,10 +57,10 @@ function goalColor(theme: Plugin.Context["theme"], goal: Goal.State) {
   return theme.text.muted
 }
 
-function goalLabel(goal: Goal.State) {
-  if (goal.status === "paused") return "goal paused"
-  if (goal.status === "complete") return "goal met"
-  return "goal"
+function goalBadge(goal: Goal.State) {
+  if (goal.status === "paused") return "◎ P"
+  if (goal.status === "complete") return "◎ ✓"
+  return "◎"
 }
 
 /**
@@ -86,7 +86,7 @@ export function GoalStatus(props: {
           onMouseUp={() => showGoal(props.context, props.sessionID, props.goal)}
         >
           <text fg={color(current())} wrapMode="none">
-            ◎ {goalLabel(current())}
+            {goalBadge(current())}
           </text>
         </box>
       )}

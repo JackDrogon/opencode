@@ -102,12 +102,12 @@ fn a_change_event_before_the_first_read_returns_wins() {
     // read is older too.
     h.wait("the goal read to go out", || server.reads() >= 1);
     server.paused();
-    h.wait_for("◎ goal paused");
+    h.wait_for("◎ P");
     (0..2).for_each(|_| server.release());
     h.wait("the reads to be answered", || server.memory.in_flight() == 0 && server.sent(GET).len() == server.reads());
     h.app.wait_until(std::time::Duration::from_millis(100), || false);
     h.app.render();
-    assert!(h.app.text().contains("◎ goal paused"), "the stale reply showed the active goal:\n{}", h.app.text());
+    assert!(h.app.text().contains("◎ P"), "the stale reply showed the active goal:\n{}", h.app.text());
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn a_remount_while_the_read_is_pending_keeps_the_read() {
     h.app.press("escape");
     h.wait_gone("exit shell mode");
     server.gate.add_permits(reads);
-    h.wait_for("◎ goal");
+    h.wait_for("◎");
     assert_eq!(server.reads(), reads);
 }
 
@@ -130,8 +130,8 @@ fn a_remount_while_the_read_is_pending_keeps_the_read() {
 fn the_busy_footer_shrinks_on_a_narrow_terminal() {
     let server = Gated::new(true);
     let h = mount(&server, 40, true);
-    let screen = h.wait_for("◎ goal");
-    let row = screen.lines().find(|line| line.contains("◎ goal")).unwrap();
+    let screen = h.wait_for("◎");
+    let row = screen.lines().find(|line| line.contains("◎")).unwrap();
     assert!(row.trim_end().chars().count() <= 40, "{screen}");
 }
 

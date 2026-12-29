@@ -784,7 +784,7 @@ impl Pill {
     ) -> bool {
         let colors = ActivityColors::new(theme, background);
         let restyled = self.colors.replace(colors) != colors;
-        let wanted = away.then_some(()).and_then(|()| match busy.pill() {
+        let wanted = away.then_some(()).and_then(|()| match busy.footer_badge() {
             Some((label, tab)) => {
                 let state = if busy.agents > 0 {
                     ActivityState::Agents { agent_count: busy.agents }
